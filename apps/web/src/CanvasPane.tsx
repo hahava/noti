@@ -674,6 +674,8 @@ function CanvasEditor({ pageId, authSession, pages, pagesById, readOnly, onOpenP
   // 그룹을 끌기 시작할 때 그 안에 완전히 들어 있던 카드 (끄는 동안 지나치는 카드는 따라오지 않게 시작할 때 정한다)
   const groupCargoRef = useRef<Set<string>>(new Set());
   const [guides, setGuides] = useState<{ vertical?: GuideLine; horizontal?: GuideLine } | null>(null);
+  // 끄는 동안 마지막으로 맞춘 위치. 놓을 때 오는 마지막 이벤트는 마우스 위치라서, 이걸로 바꿔 저장한다.
+  const lastSnapRef = useRef<{ id: string; x: number; y: number } | null>(null);
   const onNodeDragStart = (_event: unknown, _node: Node, dragged: Node[]) => {
     const groupIds = new Set(dragged.filter((n) => n.type === "group").map((n) => n.id));
     const cargo = cardsInsideGroups(canvas.nodes, groupIds);
@@ -699,9 +701,14 @@ function CanvasEditor({ pageId, authSession, pages, pagesById, readOnly, onOpenP
         const others = canvas.nodes.filter((n) => n.id !== move.id && !groupCargoRef.current.has(n.id));
         const result = alignmentGuides({ x: move.position!.x, y: move.position!.y, width: card.width, height: card.height }, others);
         move.position = { x: result.x, y: result.y };
+        lastSnapRef.current = { id: move.id, x: result.x, y: result.y };
         setGuides(result.vertical || result.horizontal ? { vertical: result.vertical, horizontal: result.horizontal } : null);
       }
     } else if (moves.some((c) => c.dragging === false)) {
+      const snap = lastSnapRef.current;
+      const last = moves.find((c) => c.id === snap?.id);
+      if (snap && last) last.position = { x: snap.x, y: snap.y };
+      lastSnapRef.current = null;
       setGuides(null);
     }
     doc.transact(() => {
