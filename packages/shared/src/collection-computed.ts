@@ -215,3 +215,30 @@ export function evaluateFormula(source: string, propertyValue: (name: string) =>
     return index === tokens.length && (typeof result !== "number" || Number.isFinite(result)) ? result : "#ERROR";
   } catch { return "#ERROR"; }
 }
+
+/**
+ * 숫자·날짜 열의 다음 값 (스프레드시트 채우기처럼): 마지막 두 값의 간격만큼 더하고, 값이 하나면 +1 / +1일.
+ * values 는 위에서 아래 순서의 칸 값. 이어 갈 값이 없으면 undefined.
+ */
+export function nextSeriesValue(type: CollectionProperty["type"], values: readonly unknown[]): string | undefined {
+  if (type === "number") {
+    const nums = values.map((v) => String(v ?? "").trim()).filter((v) => v !== "" && Number.isFinite(Number(v)));
+    if (nums.length === 0) return undefined;
+    const [prev, last] = nums.length > 1 ? nums.slice(-2) : [undefined, nums[0]];
+    const step = prev === undefined ? 1 : Number(last) - Number(prev);
+    // 0.1 + 0.2 같은 부동소수 오차를 입력의 소수 자릿수로 잘라 낸다
+    const decimals = Math.max(...[prev, last].map((v) => (v?.split(".")[1] ?? "").length));
+    return String(Number((Number(last) + step).toFixed(decimals)));
+  }
+  if (type === "date") {
+    const days = values
+      .map((v) => /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v ?? "").trim()))
+      .filter((m): m is RegExpExecArray => m !== null)
+      .map((m) => Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86_400_000);
+    if (days.length === 0) return undefined;
+    const last = days[days.length - 1];
+    const step = days.length > 1 ? last - days[days.length - 2] : 1;
+    return new Date((last + step) * 86_400_000).toISOString().slice(0, 10);
+  }
+  return undefined;
+}

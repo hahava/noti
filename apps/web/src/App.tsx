@@ -4288,6 +4288,14 @@ export default function App() {
             <kbd className="sidebar-action-row__shortcut">⌘K</kbd>
           </button>
 
+          <button type="button" className="sidebar-action-row" onClick={() => setIsAIPanelOpen((prev) => !prev)} aria-pressed={isAIPanelOpen}>
+            <span className="sidebar-action-row__icon">
+              <AISparkleSvgIcon />
+            </span>
+            <span className="sidebar-action-row__label">AI 채팅</span>
+            <kbd className="sidebar-action-row__shortcut">⌘J</kbd>
+          </button>
+
           <button type="button" className="sidebar-action-row" onClick={() => setIsGraphOpen(true)} title="페이지와 링크를 한눈에 보기">
             <span className="sidebar-action-row__icon">
               <GraphSvgIcon />

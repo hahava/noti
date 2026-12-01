@@ -88,59 +88,101 @@
 }
 
 .graph-svg {
+  --graph-node: color-mix(in srgb, var(--ds-text-secondary) 70%, transparent);
+  --graph-accent: var(--ds-border-accent);
+  --graph-label-opacity: 1;
   flex: 1;
   width: 100%;
   min-height: 0;
   cursor: grab;
+  background: radial-gradient(ellipse at center, var(--ds-bg-surface) 0%, var(--ds-bg-app) 75%);
+}
+
+.graph-svg:active {
+  cursor: grabbing;
 }
 
 .graph-link {
-  stroke: var(--ds-border-default);
-  stroke-width: 1.2;
-  transition: opacity 0.15s;
+  stroke: var(--ds-text-subtle);
+  stroke-opacity: 0.35;
+  stroke-width: 0.8;
+  transition: stroke 0.2s, stroke-opacity 0.2s, stroke-width 0.2s;
+}
+
+.graph-link.is-active {
+  stroke: var(--graph-accent);
+  stroke-opacity: 0.9;
+  stroke-width: 1.4;
+}
+
+.graph-link.is-dimmed {
+  stroke-opacity: 0.08;
 }
 
 .graph-node circle,
 .graph-node rect {
-  fill: var(--ds-text-subtle);
-  stroke: var(--ds-bg-app);
-  stroke-width: 1.5;
-  transition: fill 0.15s, opacity 0.15s;
+  fill: var(--graph-node);
+  transition: fill 0.2s, opacity 0.2s, filter 0.2s;
 }
 
 .graph-node--canvas rect {
-  fill: var(--ds-text-secondary);
+  fill: color-mix(in srgb, var(--ds-text-primary) 55%, transparent);
+}
+
+.graph-node--orphan circle {
+  fill: color-mix(in srgb, var(--ds-text-subtle) 60%, transparent);
 }
 
 .graph-node--current circle,
-.graph-node--current rect,
+.graph-node--current rect {
+  fill: var(--graph-accent);
+  filter: drop-shadow(0 0 5px var(--graph-accent));
+}
+
 .graph-node.is-focused circle,
 .graph-node.is-focused rect,
 .graph-node.is-match circle,
 .graph-node.is-match rect {
-  fill: var(--ds-border-accent);
+  fill: var(--graph-accent);
+  filter: drop-shadow(0 0 6px var(--graph-accent));
+}
+
+.graph-node.is-neighbor circle,
+.graph-node.is-neighbor rect {
+  fill: color-mix(in srgb, var(--graph-accent) 55%, var(--graph-node));
+}
+
+.graph-node.is-dimmed {
+  opacity: 0.15;
+}
+
+.graph-node {
+  transition: opacity 0.2s;
 }
 
 .graph-label {
   fill: var(--ds-text-secondary);
-  font-size: 11px;
+  font-size: 9px;
   pointer-events: none;
   user-select: none;
-  transition: opacity 0.15s;
+  opacity: var(--graph-label-opacity);
+  paint-order: stroke;
+  stroke: var(--ds-bg-app);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  transition: opacity 0.2s;
 }
 
-.graph-svg--far .graph-label {
-  opacity: 0;
-}
-
-.graph-svg--far .graph-node.is-focused .graph-label,
-.graph-svg--far .graph-node--current .graph-label {
+.graph-node.is-focused .graph-label,
+.graph-node.is-neighbor .graph-label,
+.graph-node.is-match .graph-label,
+.graph-node--current .graph-label {
   opacity: 1;
+  fill: var(--ds-text-primary);
 }
 
-.graph-node.is-dimmed,
-.graph-link.is-dimmed {
-  opacity: 0.15;
+.graph-node.is-focused .graph-label {
+  font-weight: 600;
 }
 
 /* ==========================================================================

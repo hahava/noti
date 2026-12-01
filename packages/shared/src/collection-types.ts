@@ -126,6 +126,8 @@ export interface CollectionProperty {
   rollupPropertyId?: string;
   rollupFunction?: "count" | "sum" | "average" | "min" | "max" | "show_unique";
   formula?: string;
+  /** 숫자·날짜: 새 항목에 위 항목들의 다음 값을 채운다 */
+  autoFill?: boolean;
 }
 
 export interface CollectionTemplate {

@@ -18,7 +18,7 @@ import {
 } from "@noty/shared/collection-yjs";
 import { CollectionRichText } from "./CollectionRichText";
 import { createDefaultCollectionData, migrateLegacyCollectionData, MULTI_VALUE_SEPARATOR } from "@noty/shared/collection-schema";
-import { computeColumnCalculation, computePropertyValue } from "@noty/shared/collection-computed";
+import { computeColumnCalculation, computePropertyValue, nextSeriesValue } from "@noty/shared/collection-computed";
 import { getStoredAuthSession, resolveUploadUrl, workspaceApi } from "./api";
 import { resolveCollaborationWsUrl } from "./collaboration-url";
 import { CollectionTimeline } from "./CollectionTimeline";
@@ -90,7 +90,7 @@ const PROPERTY_TYPE_META: Array<{ type: CollectionPropertyType; label: string; i
   { type: "text", label: "텍스트", icon: "≡" },
   { type: "number", label: "숫자", icon: "#" },
   { type: "select", label: "선택", icon: "◉" },
-  { type: "multi_select", label: "다중 선택", icon: "☰" },
+  { type: "multi_select", label: "다중 선택 (태그)", icon: "☰" },
   { type: "status", label: "상태", icon: "✦" },
   { type: "date", label: "날짜", icon: "📅" },
   { type: "checkbox", label: "체크박스", icon: "☑" },
@@ -1594,13 +1594,18 @@ function CollectionBlockComponent({
     };
     pendingFocusRowIdRef.current = newRow.id;
     updateData((prev) => {
-      if (options?.afterRowId) {
-        const idx = prev.rows.findIndex((r) => r.id === options.afterRowId);
-        if (idx >= 0) {
-          const nextRows = [...prev.rows];
-          nextRows.splice(idx + 1, 0, newRow);
-          return { ...prev, rows: nextRows };
-        }
+      const afterIdx = options?.afterRowId ? prev.rows.findIndex((r) => r.id === options.afterRowId) : -1;
+      const above = afterIdx >= 0 ? prev.rows.slice(0, afterIdx + 1) : prev.rows;
+      for (const property of prev.properties) {
+        const values = (newRow.values ??= {});
+        if (!property.autoFill || property.id in values) continue;
+        const next = nextSeriesValue(property.type, above.map((r) => r.values?.[property.id]));
+        if (next !== undefined) values[property.id] = next;
+      }
+      if (afterIdx >= 0) {
+        const nextRows = [...prev.rows];
+        nextRows.splice(afterIdx + 1, 0, newRow);
+        return { ...prev, rows: nextRows };
       }
       return {
         ...prev,
@@ -3003,6 +3008,17 @@ function CollectionBlockComponent({
                                   <option value="usd">달러 ($)</option>
                                   <option value="percent">퍼센트 (%)</option>
                                 </select>
+                              </label>
+                            )}
+
+                            {(property.type === "number" || property.type === "date") && (
+                              <label className="ndb-prop-visibility-item" title="위 항목들의 간격대로 이어 갑니다 (1, 2 → 3 / 매주 → 다음 주)">
+                                <span>새 항목에 다음 값 채우기</span>
+                                <input
+                                  type="checkbox"
+                                  checked={property.autoFill === true}
+                                  onChange={(e) => handleUpdateProperty(property.id, { autoFill: e.target.checked })}
+                                />
                               </label>
                             )}
 

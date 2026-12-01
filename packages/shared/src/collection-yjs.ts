@@ -238,7 +238,7 @@ function patchProperty(record: RecordMap, before: CollectionProperty | undefined
       }
     }
   }
-  for (const key of ["relationCollectionId", "rollupRelationId", "rollupPropertyId", "rollupFunction", "formula", "width", "calculation", "numberFormat"] as const) {
+  for (const key of ["relationCollectionId", "rollupRelationId", "rollupPropertyId", "rollupFunction", "formula", "width", "calculation", "numberFormat", "autoFill"] as const) {
     if (!before || before[key] !== after[key]) {
       if (after[key] === undefined || after[key] === "none") record.delete(key);
       else record.set(key, after[key]);
@@ -529,6 +529,7 @@ export function readCollectionMap(map: RecordMap): CollectionData | null {
           ...(typeof width === "number" && Number.isFinite(width) ? { width } : {}),
           ...(calculation && calculation !== "none" ? { calculation: calculation as CollectionCalculationType } : {}),
           ...(numberFormat ? { numberFormat: numberFormat as CollectionProperty["numberFormat"] } : {}),
+          ...(value.get("autoFill") === true ? { autoFill: true } : {}),
           relationCollectionId: stringValue(value.get("relationCollectionId")),
           rollupRelationId: stringValue(value.get("rollupRelationId")),
           rollupPropertyId: stringValue(value.get("rollupPropertyId")),

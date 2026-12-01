@@ -24,7 +24,8 @@ import { workspaceApi, type GraphData } from "./api";
 type Node = SimulationNodeDatum & GraphData["nodes"][number] & { degree: number };
 type Link = SimulationLinkDatum<Node>;
 
-const radiusOf = (node: Node) => 5 + Math.sqrt(node.degree) * 3;
+// 옵시디언처럼 작은 점: 연결이 많을수록 조금씩 커진다
+const radiusOf = (node: Node) => 3.5 + Math.sqrt(node.degree) * 1.8;
 
 export function GraphView({
   currentPageId,
@@ -98,7 +99,12 @@ export function GraphView({
       .data(nodes, (node) => node.id)
       .join("g")
       .attr("class", (node) =>
-        ["graph-node", node.kind === "canvas" ? "graph-node--canvas" : "", node.id === currentPageId ? "graph-node--current" : ""]
+        [
+          "graph-node",
+          node.kind === "canvas" ? "graph-node--canvas" : "",
+          node.id === currentPageId ? "graph-node--current" : "",
+          node.degree === 0 ? "graph-node--orphan" : "",
+        ]
           .filter(Boolean)
           .join(" "),
       )
@@ -119,7 +125,7 @@ export function GraphView({
     nodeSel
       .append("text")
       .attr("class", "graph-label")
-      .attr("dy", (node) => radiusOf(node) + 13)
+      .attr("dy", (node) => radiusOf(node) + 11)
       .attr("text-anchor", "middle")
       .text((node) => `${node.icon ? `${node.icon} ` : ""}${node.title}`);
 
@@ -128,12 +134,10 @@ export function GraphView({
       const near = id ? neighbors.get(id) ?? new Set<string>() : null;
       nodeSel.classed("is-dimmed", (node) => Boolean(near && node.id !== id && !near.has(node.id)));
       nodeSel.classed("is-focused", (node) => node.id === id);
-      linkSel.classed("is-dimmed", (link) => {
-        if (!id) return false;
-        const source = (link.source as Node).id;
-        const target = (link.target as Node).id;
-        return source !== id && target !== id;
-      });
+      nodeSel.classed("is-neighbor", (node) => Boolean(near?.has(node.id)));
+      const touches = (link: Link) => (link.source as Node).id === id || (link.target as Node).id === id;
+      linkSel.classed("is-dimmed", (link) => Boolean(id) && !touches(link));
+      linkSel.classed("is-active", (link) => Boolean(id) && touches(link));
     };
     nodeSel.on("mouseenter", (_event, node) => focus(node.id)).on("mouseleave", () => focus(null));
     nodeSel.on("click", (event: MouseEvent, node) => {
@@ -153,11 +157,11 @@ export function GraphView({
         "link",
         forceLink<Node, Link>(links)
           .id((node) => node.id)
-          .distance(70)
-          .strength(0.6),
+          .distance(55)
+          .strength(0.5),
       )
-      .force("charge", forceManyBody<Node>().strength(-180))
-      .force("collide", forceCollide<Node>().radius((node) => radiusOf(node) + 6))
+      .force("charge", forceManyBody<Node>().strength(-140).distanceMax(600))
+      .force("collide", forceCollide<Node>().radius((node) => radiusOf(node) + 10))
       .force("center", forceCenter(width / 2, height / 2))
       // 연결이 없는 페이지도 화면 밖으로 흩어지지 않게 가운데로 약하게 당긴다
       .force("x", forceX(width / 2).strength(0.04))
@@ -195,10 +199,11 @@ export function GraphView({
         }),
     );
 
-    // 확대·이동. 많이 줄이면 이름을 숨긴다.
+    // 확대·이동. 줄일수록 이름이 서서히 사라진다 (옵시디언처럼). 강조된 점의 이름은 늘 보인다.
     const applyTransform = (transform: ZoomTransform) => {
       root.attr("transform", transform.toString());
-      svg.classed("graph-svg--far", transform.k < 0.6);
+      const labelOpacity = Math.max(0, Math.min(1, (transform.k - 0.55) / 0.5));
+      svgElement.style.setProperty("--graph-label-opacity", String(labelOpacity));
     };
     const zoomBehavior = zoom<SVGSVGElement, unknown>()
       .scaleExtent([0.15, 4])

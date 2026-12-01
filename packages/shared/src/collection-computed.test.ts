@@ -112,3 +112,29 @@ test("computeColumnCalculation aggregates counts, percentages and numeric stats"
   assert.equal(computeColumnCalculation(data, data.rows, doneProp, "percent_unchecked"), "33%");
 });
 
+
+test("nextSeriesValue continues number and date series", async () => {
+  const { nextSeriesValue } = await import("./collection-computed");
+  assert.equal(nextSeriesValue("number", ["1", "2"]), "3");
+  assert.equal(nextSeriesValue("number", ["10", "", "20"]), "30");
+  assert.equal(nextSeriesValue("number", ["5"]), "6");
+  assert.equal(nextSeriesValue("number", ["0.1", "0.2"]), "0.3");
+  assert.equal(nextSeriesValue("number", ["", "abc"]), undefined);
+  assert.equal(nextSeriesValue("date", ["2026-12-01", "2026-12-08"]), "2026-12-15");
+  assert.equal(nextSeriesValue("date", ["2026-12-31"]), "2027-01-01");
+  assert.equal(nextSeriesValue("date", ["2026-03-28", "2026-03-29"]), "2026-03-30");
+  assert.equal(nextSeriesValue("text", ["1", "2"]), undefined);
+});
+
+test("autoFill survives the Yjs round trip", () => {
+  const doc = new Y.Doc();
+  const map = collectionMap(doc);
+  const data: CollectionData = {
+    ...createDefaultCollectionData("회차"),
+    properties: [{ id: "n", name: "번호", type: "number", autoFill: true }],
+  };
+  initializeCollectionMap(map, data);
+  assert.equal(readCollectionMap(map).properties.find((p) => p.id === "n")?.autoFill, true);
+  patchCollectionMap(map, data, { ...data, properties: [{ ...data.properties[0], autoFill: false }] });
+  assert.equal(readCollectionMap(map).properties.find((p) => p.id === "n")?.autoFill, undefined);
+});
