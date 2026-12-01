@@ -128,7 +128,7 @@ test("nextSeriesValue continues number and date series", async () => {
 
 test("autoFill survives the Yjs round trip", () => {
   const doc = new Y.Doc();
-  const map = collectionMap(doc);
+  const map = collectionMap(doc, "block-1");
   const data: CollectionData = {
     ...createDefaultCollectionData("회차"),
     properties: [{ id: "n", name: "번호", type: "number", autoFill: true }],
