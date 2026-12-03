@@ -272,3 +272,22 @@ CREATE TABLE IF NOT EXISTS page_templates (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_page_templates_user ON page_templates(user_id, created_at DESC);
+
+-- 컬렉션 행에 연결된 문서마다 그 행의 정보(날짜·속성 등). 색인할 때 본문 앞에 붙이고,
+-- 행 정보가 바뀌면 다시 색인되도록 페이지 해시에도 넣는다 (@noty/core/maintenance PAGE_HASH_SQL).
+CREATE OR REPLACE VIEW page_row_context AS
+SELECT DISTINCT ON (r.value->>'linkedPageId')
+       r.value->>'linkedPageId' AS page_id,
+       jsonb_build_object(
+         'collection', COALESCE(NULLIF(c.initial_data->>'title', ''), c.title),
+         'ownerTitle', o.title,
+         'properties', COALESCE(c.initial_data->'properties', '[]'::jsonb),
+         'row', r.value
+       ) AS context
+  FROM collections c
+  LEFT JOIN pages o ON o.id = c.owner_page_id
+  CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(c.initial_data->'rows') = 'array' THEN c.initial_data->'rows' ELSE '[]'::jsonb END
+  ) AS r(value)
+ WHERE COALESCE(r.value->>'linkedPageId', '') <> '' AND (o.id IS NULL OR o.deleted_at IS NULL)
+ ORDER BY r.value->>'linkedPageId', c.updated_at DESC;

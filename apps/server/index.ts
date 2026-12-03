@@ -332,7 +332,9 @@ const server = http.createServer(async (req, res) => {
     // 2.2. 캔버스 카드에 보여 줄 페이지 미리보기: GET /api/pages/previews?ids=a,b
     if (req.method === "GET" && pathname === "/api/pages/previews") {
       const ids = (url.searchParams.get("ids") || "").split(",").map((id) => id.trim()).filter(Boolean);
-      sendJson(res, 200, { previews: await getPagePreviews(ids) });
+      // AI 채팅이 컬렉션 행 문서 본문을 함께 보낼 때는 더 길게 (최대 2000자)
+      const chars = Math.min(2000, Math.max(1, Number(url.searchParams.get("chars")) || 220));
+      sendJson(res, 200, { previews: await getPagePreviews(ids, chars) });
       return;
     }
 

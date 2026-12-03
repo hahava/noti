@@ -311,9 +311,9 @@ export const workspaceApi = {
   getGraph: () => requestJson<GraphData>("/api/graph"),
   getCanvas: (pageId: string) =>
     requestJson<{ canvas: import("@noty/shared/canvas").CanvasData }>(`/api/pages/${encodeURIComponent(pageId)}/canvas`),
-  getPagePreviews: (ids: readonly string[]) =>
+  getPagePreviews: (ids: readonly string[], chars?: number) =>
     requestJson<{ previews: Record<string, PagePreview> }>(
-      `/api/pages/previews?ids=${ids.map(encodeURIComponent).join(",")}`,
+      `/api/pages/previews?ids=${ids.map(encodeURIComponent).join(",")}${chars ? `&chars=${chars}` : ""}`,
     ),
 
   listCollections: () =>

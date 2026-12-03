@@ -12,7 +12,14 @@ import {
 import { extractFileText } from "./file-extract.js";
 import { embeddingModelKey, embedTexts } from "@noty/core/embedding-client";
 import { DEFAULT_UPLOADS_DIR } from "@noty/core/paths";
-import { getIndexingStatus, requestFullReindex as clearIndexState } from "@noty/core/maintenance";
+import {
+  getIndexingStatus,
+  PAGE_HASH_SQL,
+  PAGE_ROW_CONTEXT_JOIN,
+  requestFullReindex as clearIndexState,
+} from "@noty/core/maintenance";
+import { collectionRowSummary } from "@noty/shared/collection-context";
+import type { CollectionProperty, CollectionRow } from "@noty/shared/collection-types";
 
 export { embeddingModelKey, embedTexts, testEmbeddingConnection } from "@noty/core/embedding-client";
 
@@ -166,6 +173,7 @@ export function chunkPage(
   title: string,
   blocks: readonly unknown[],
   attachments: Map<string, AttachmentText> = new Map(),
+  rowLine = "",
 ): PageChunk[] {
   const { flat, refs } = flattenBlocks(blocks);
   const pageTitle = title.trim() || "제목 없는 문서";
@@ -179,7 +187,8 @@ export function chunkPage(
 
   const flush = () => {
     if (buffer.length === 0) return;
-    const content = `${bufferContext}\n${buffer.join("\n")}`;
+    // 컬렉션 행 정보는 조각마다 붙여, 어느 조각이 검색돼도 날짜·속성을 알 수 있게 한다
+    const content = `${bufferContext}\n${rowLine ? `${rowLine}\n` : ""}${buffer.join("\n")}`;
     chunks.push({ kind: "chunk", index: blockChunkCount++, blockId: bufferBlockId, attachmentId: null, content, hash: sha1(content) });
     buffer = [];
     bufferLength = 0;
@@ -209,8 +218,9 @@ export function chunkPage(
   flush();
 
   // 본문이 비어 있어도 제목으로는 찾을 수 있게 한다.
-  if (blockChunkCount === 0 && title.trim()) {
-    chunks.push({ kind: "chunk", index: blockChunkCount++, blockId: null, attachmentId: null, content: pageTitle, hash: sha1(pageTitle) });
+  if (blockChunkCount === 0 && (title.trim() || rowLine)) {
+    const content = rowLine ? `${pageTitle}\n${rowLine}` : pageTitle;
+    chunks.push({ kind: "chunk", index: blockChunkCount++, blockId: null, attachmentId: null, content, hash: sha1(content) });
   }
 
   // 첨부파일 내용 조각 (같은 파일이 여러 번 들어 있어도 한 번만)
@@ -390,9 +400,16 @@ async function loadPageAttachments(
  * 페이지 인덱싱
  * ------------------------------------------------------------------------ */
 
-const PAGE_HASH_SQL = "md5(p.title || E'\\n' || p.blocks::text)";
+type RowContext = { collection?: string; ownerTitle?: string | null; properties?: CollectionProperty[]; row?: CollectionRow };
+type IndexablePage = { id: string; user_id: string | null; title: string; blocks: unknown; content_hash: string; row_context?: RowContext | null };
 
-type IndexablePage = { id: string; user_id: string | null; title: string; blocks: unknown; content_hash: string };
+/** 컬렉션 행에 연결된 문서: 어느 컬렉션의 어떤 행인지와 속성(날짜 등)을 한 줄로 */
+export function rowContextLine(context: RowContext | null | undefined): string {
+  if (!context?.row) return "";
+  const where = [context.ownerTitle, context.collection].filter(Boolean).join(" › ");
+  const summary = Array.isArray(context.properties) ? collectionRowSummary(context.properties, context.row) : "";
+  return [`[컬렉션 항목${where ? `: ${where}` : ""}]`, summary].filter(Boolean).join(" ").slice(0, 600);
+}
 
 /** 텍스트 조각을 page_chunks 에 반영한다 (키워드 검색용, 임베딩 설정과 무관). */
 async function writeTextChunks(page: IndexablePage, chunks: PageChunk[]): Promise<void> {
@@ -506,12 +523,13 @@ async function writeEmbeddings(settings: EmbeddingSystemSettings, page: Indexabl
  */
 async function findStalePages(model: string, vectorActive: boolean, limit: number) {
   const res = await pool.query<IndexablePage & { text_stale: boolean; vector_stale: boolean }>(
-    `SELECT id, user_id, title, blocks, content_hash, text_stale, vector_stale FROM (
-       SELECT p.id, p.user_id, p.title, p.blocks, p.updated_at, ${PAGE_HASH_SQL} AS content_hash,
+    `SELECT id, user_id, title, blocks, row_context, content_hash, text_stale, vector_stale FROM (
+       SELECT p.id, p.user_id, p.title, p.blocks, rc.context AS row_context, p.updated_at, ${PAGE_HASH_SQL} AS content_hash,
               (s.text_hash IS DISTINCT FROM ${PAGE_HASH_SQL}) AS text_stale,
               ($4::boolean AND (s.page_id IS NULL OR s.model <> $1 OR s.content_hash <> ${PAGE_HASH_SQL})) AS vector_stale
          FROM pages p
          LEFT JOIN page_index_state s ON s.page_id = p.id
+         ${PAGE_ROW_CONTEXT_JOIN}
         WHERE p.deleted_at IS NULL
           AND p.updated_at < NOW() - ($3::int * INTERVAL '1 millisecond')
      ) t
@@ -571,7 +589,7 @@ export async function runIndexerTick(): Promise<{
         let chunks: PageChunk[];
         try {
           const attachments = await loadPageAttachments(blocks, page.user_id);
-          chunks = chunkPage(page.title, blocks, attachments);
+          chunks = chunkPage(page.title, blocks, attachments, rowContextLine(page.row_context));
           if (page.text_stale) {
             await writeTextChunks(page, chunks);
             result.textIndexed += 1;

@@ -331,7 +331,7 @@ interface AIChatPanelProps {
   /** 현재 보고 있는 페이지 (홈 화면이면 없음) — 정리본 표시용 */
   activePageId?: string;
   activePageTitle?: string;
-  getActivePageContext: () => string;
+  getActivePageContext: () => Promise<string>;
   onClose: () => void;
   onOpenSettings: () => void;
   /** 설정 저장 후 상태를 다시 읽도록 증가시키는 값 */
@@ -550,7 +550,7 @@ export function AIChatPanel({
           // 편집 모드는 선택 부분만 보낸다: 이전 답이나 페이지 전체를 함께 주면 작은 모델이 문서 전체를 다시 써 버린다
           messages: edit ? [{ role: "user", content }] : history,
           pageTitle: usePageContext || edit ? activePageTitle : undefined,
-          pageContext: usePageContext && !edit ? getActivePageContext() : undefined,
+          pageContext: usePageContext && !edit ? await getActivePageContext() : undefined,
           useWorkspace: useWorkspace && !edit,
           editSelection: edit?.markdown,
         },

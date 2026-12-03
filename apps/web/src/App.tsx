@@ -51,7 +51,8 @@ import { LinkPasteMenu, createBookmarkBlockSpec, createEmbedBlockSpec, createToc
 import { safeHttpUrl } from "./link-embeds";
 import { NotionImportDialog } from "./NotionImport";
 import { TemplatePanel, TemplateSaveDialog, TemplateSvgIcon } from "./TemplatePanel";
-import { USER_TEMPLATE_CATEGORY, clearLegacyUserTemplates, takeLegacyUserTemplates, unlinkedCollectionDataJson, type PageTemplate } from "./templates";
+import { USER_TEMPLATE_CATEGORY, clearLegacyUserTemplates, takeLegacyUserTemplates, templateCollectionIds, unlinkedCollectionDataJson, type PageTemplate } from "./templates";
+import { collectionContextText, contextRows, rowExcerptChars } from "./ai-page-context";
 import type { UserTemplateRecord } from "./api";
 import {
   createReactBlockSpec,
@@ -123,6 +124,26 @@ const COLLABORATION_USER_COLORS = [
   "#ad1a72",
   "#448361",
 ];
+
+/** AI 채팅에 넘길 현재 페이지 정보: 본문 글자 + 컬렉션 행(속성·연결 문서 본문). 컬렉션 블록은 글자가 없어 본문에서 빠진다. */
+async function buildAIPageContext(blocks: readonly unknown[] | undefined): Promise<string> {
+  const text = blocksToPlainText(blocks as unknown[] | undefined);
+  const collections = await Promise.all(
+    templateCollectionIds(blocks ?? []).map(async (id) => {
+      try {
+        const { data } = await workspaceApi.getCollection(id);
+        const pageIds = contextRows(data).flatMap((row) => (row.linkedPageId ? [row.linkedPageId] : []));
+        const chars = rowExcerptChars(data);
+        const previews = pageIds.length ? (await workspaceApi.getPagePreviews(pageIds, chars)).previews : {};
+        const excerpts = Object.fromEntries(Object.entries(previews).map(([id, preview]) => [id, preview.deleted ? "" : preview.excerpt]));
+        return collectionContextText(data, excerpts);
+      } catch {
+        return ""; // 컬렉션을 못 읽어도 본문만으로 답한다
+      }
+    }),
+  );
+  return [text, ...collections.filter(Boolean)].join("\n\n");
+}
 
 function getUserCollaborationColor(username: string): string {
   let hash = 0;
@@ -5615,8 +5636,8 @@ export default function App() {
         }
         getActivePageContext={() =>
           activePageId && activePageId !== HOME_PAGE_ID
-            ? blocksToPlainText(documentsByPageId[activePageId]?.blocks as unknown[] | undefined)
-            : ""
+            ? buildAIPageContext(documentsByPageId[activePageId]?.blocks as unknown[] | undefined)
+            : Promise.resolve("")
         }
         editorBridge={aiEditorBridge && aiEditorBridge.pageId === activePageId ? aiEditorBridge : null}
         focusNonce={aiFocusNonce}

@@ -100,7 +100,7 @@ export async function syncCanvasLinks(canvasId: string, data: CanvasData): Promi
 }
 
 /** 캔버스 페이지 카드에 보여 줄 제목·아이콘·첫 부분 미리보기 */
-export async function getPagePreviews(ids: readonly string[]) {
+export async function getPagePreviews(ids: readonly string[], excerptChars = 220) {
   if (ids.length === 0) return {};
   const res = await pool.query<{ id: string; title: string; icon: string | null; kind: string; plain_text: string; deleted_at: Date | null }>(
     "SELECT id, title, icon, kind, plain_text, deleted_at FROM pages WHERE id = ANY($1::text[])",
@@ -116,7 +116,7 @@ export async function getPagePreviews(ids: readonly string[]) {
       title: title || "제목 없는 문서",
       icon: row.icon,
       kind: row.kind,
-      excerpt: body.slice(0, 220),
+      excerpt: body.slice(0, excerptChars),
       deleted: Boolean(row.deleted_at),
     };
   }

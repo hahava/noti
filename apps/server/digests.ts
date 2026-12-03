@@ -1,6 +1,11 @@
 import { completeText } from "./ai-chat.js";
 import { getSystemSettingsFromDb, pool, resolveBackgroundAISettings, type AISystemSettings } from "./db.js";
-import { getDigestStats, requestDigestRegeneration as clearDigests } from "@noty/core/maintenance";
+import {
+  getDigestStats,
+  PAGE_HASH_SQL,
+  PAGE_ROW_CONTEXT_JOIN,
+  requestDigestRegeneration as clearDigests,
+} from "@noty/core/maintenance";
 import {
   backfillConceptMentions,
   listConceptVocabulary,
@@ -35,7 +40,6 @@ const DIGEST_LOCK_KEY = 872_341_902;
 /** 정리본 프롬프트에 넣는 기존 개념 이름 수 (많이 언급된 순) */
 const EXISTING_CONCEPTS_IN_PROMPT = 80;
 
-const PAGE_HASH_SQL = "md5(p.title || E'\\n' || p.blocks::text)";
 
 export interface DigestConcept {
   name: string;
@@ -154,6 +158,7 @@ async function findStaleDigestPage(model: string) {
      SELECT p.id, p.title, ch.source_hash, ch.chars
        FROM pages p
        JOIN ch ON ch.page_id = p.id
+       ${PAGE_ROW_CONTEXT_JOIN}
        -- 텍스트 조각이 현재 본문 기준으로 최신일 때만 (아직 색인 중이면 다음에)
        JOIN page_index_state s ON s.page_id = p.id AND s.text_hash = ${PAGE_HASH_SQL}
        LEFT JOIN page_digests d ON d.page_id = p.id
