@@ -67,6 +67,8 @@ export interface CollectionActionsContextValue {
   ) => Promise<string>;
 }
 
+const LOCAL_EDIT = Symbol("collection-local-edit");
+
 export const CollectionActionsContext = createContext<CollectionActionsContextValue>({
   parentPageId: "",
   onOpenOrCreateRowPage: async () => "",
@@ -1394,7 +1396,8 @@ function CollectionBlockComponent({
     if (sharedMap) {
       const current = readCollectionMap(sharedMap);
       if (!current) return;
-      patchCollectionMap(sharedMap, current, updater(current));
+      const next = updater(current);
+      sharedMap.doc!.transact(() => patchCollectionMap(sharedMap, current, next), LOCAL_EDIT);
       if (!options?.skipSnapshotSave) {
         onCollectionDataChange?.();
       }
@@ -1404,6 +1407,43 @@ function CollectionBlockComponent({
       onChangeDataJson(JSON.stringify(next));
     }
   };
+
+  // 이 컬렉션에서 내가 한 변경만 되돌린다 (다른 사람 변경·초기 동기화는 LOCAL_EDIT 가 아니라 제외)
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!sharedMap || !root) return;
+    const undo = new Y.UndoManager(sharedMap, { trackedOrigins: new Set([LOCAL_EDIT]), captureTimeout: 500 });
+    // 메뉴에서 속성을 지우면 포커스가 body 로 빠지므로, 마지막으로 누른 곳이 이 컬렉션인지 기억한다
+    let active = false;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (root.contains(target)) active = true;
+      else if (!target?.closest(".ndb-popover, .ndb-peek")) active = false;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      const isUndo = event.code === "KeyZ" && !event.shiftKey;
+      const isRedo = (event.code === "KeyZ" && event.shiftKey) || (event.code === "KeyY" && event.ctrlKey);
+      if (!isUndo && !isRedo) return;
+      const target = event.target as HTMLElement | null;
+      // 입력칸은 자체 되돌리기 (블록 바깥 에디터가 contenteditable 이라 closest 대신 isContentEditable)
+      if (target?.closest("input, textarea, select") || target?.isContentEditable) return;
+      const ours = root.contains(target) || ((!target || target === document.body) && active);
+      if (!ours) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (isUndo) undo.undo();
+      else undo.redo();
+      onCollectionDataChange?.();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      undo.destroy();
+    };
+  }, [sharedMap]);
 
   const activeView =
     data.views.find((view) => view.id === selectedViewId) ??
@@ -1504,7 +1544,7 @@ function CollectionBlockComponent({
 
   const handleUpdateRowText = (row: CollectionRow, field: "title" | "text", value: string) => {
     if (sharedMap && sharedData) {
-      editCollectionRowText(sharedMap, row.id, field, row[field] ?? "", value);
+      sharedMap.doc!.transact(() => editCollectionRowText(sharedMap, row.id, field, row[field] ?? "", value), LOCAL_EDIT);
       onCollectionDataChange?.();
     } else {
       handleUpdateRow(row.id, { [field]: value });
@@ -1513,7 +1553,10 @@ function CollectionBlockComponent({
 
   const handleUpdateCellText = (row: CollectionRow, propertyId: string, value: string) => {
     if (sharedMap && sharedData) {
-      editCollectionCellText(sharedMap, row.id, propertyId, String(row.values?.[propertyId] ?? ""), value);
+      sharedMap.doc!.transact(
+        () => editCollectionCellText(sharedMap, row.id, propertyId, String(row.values?.[propertyId] ?? ""), value),
+        LOCAL_EDIT,
+      );
       onCollectionDataChange?.();
     } else {
       handleUpdateValue(row, propertyId, value);
