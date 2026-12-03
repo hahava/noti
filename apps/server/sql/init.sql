@@ -291,3 +291,22 @@ SELECT DISTINCT ON (r.value->>'linkedPageId')
   ) AS r(value)
  WHERE COALESCE(r.value->>'linkedPageId', '') <> '' AND (o.id IS NULL OR o.deleted_at IS NULL)
  ORDER BY r.value->>'linkedPageId', c.updated_at DESC;
+
+-- 행을 열었을 때 옆 창에 쓰는 본문은 컬렉션 Yjs 문서에만 있어, 행 id → 글자로 뽑아 둔다 (색인·AI 용).
+ALTER TABLE collections ADD COLUMN IF NOT EXISTS row_texts JSONB;
+
+-- 페이지에 놓인 컬렉션의 행 본문. 색인할 때 그 페이지의 조각으로 넣고, 바뀌면 다시 색인되도록 해시에도 넣는다.
+CREATE OR REPLACE VIEW page_collection_texts AS
+SELECT c.owner_page_id AS page_id,
+       jsonb_agg(jsonb_build_object(
+         'collection', COALESCE(NULLIF(c.initial_data->>'title', ''), c.title),
+         'properties', COALESCE(c.initial_data->'properties', '[]'::jsonb),
+         'rows', COALESCE(c.initial_data->'rows', '[]'::jsonb),
+         'texts', c.row_texts
+       ) ORDER BY c.id) AS collections
+  FROM collections c
+  JOIN pages o ON o.id = c.owner_page_id
+ WHERE c.row_texts IS NOT NULL AND c.row_texts <> '{}'::jsonb
+   -- 블록을 지운 컬렉션은 빼고 (dataJson 에 collectionId 가 없던 블록은 블록 id 로 가리킨다)
+   AND (strpos(o.blocks::text, c.id) > 0 OR strpos(o.blocks::text, substr(c.id, 12)) > 0)
+ GROUP BY c.owner_page_id;

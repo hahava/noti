@@ -318,8 +318,8 @@ const server = http.createServer(async (req, res) => {
     }
     const collectionMatch = pathname.match(/^\/api\/collections\/(collection-[a-zA-Z0-9_-]+)$/);
     if (collectionMatch && req.method === "GET") {
-      const data = await getCollectionFromDb(collectionMatch[1], authUser.id);
-      sendJson(res, data ? 200 : 404, data ? { data } : { error: "Collection not found" });
+      const found = await getCollectionFromDb(collectionMatch[1], authUser.id);
+      sendJson(res, found ? 200 : 404, found ?? { error: "Collection not found" });
       return;
     }
 

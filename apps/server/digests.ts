@@ -3,7 +3,7 @@ import { getSystemSettingsFromDb, pool, resolveBackgroundAISettings, type AISyst
 import {
   getDigestStats,
   PAGE_HASH_SQL,
-  PAGE_ROW_CONTEXT_JOIN,
+  PAGE_INDEX_JOINS,
   requestDigestRegeneration as clearDigests,
 } from "@noty/core/maintenance";
 import {
@@ -158,7 +158,7 @@ async function findStaleDigestPage(model: string) {
      SELECT p.id, p.title, ch.source_hash, ch.chars
        FROM pages p
        JOIN ch ON ch.page_id = p.id
-       ${PAGE_ROW_CONTEXT_JOIN}
+       ${PAGE_INDEX_JOINS}
        -- 텍스트 조각이 현재 본문 기준으로 최신일 때만 (아직 색인 중이면 다음에)
        JOIN page_index_state s ON s.page_id = p.id AND s.text_hash = ${PAGE_HASH_SQL}
        LEFT JOIN page_digests d ON d.page_id = p.id

@@ -320,7 +320,7 @@ export const workspaceApi = {
     requestJson<{ collections: Array<{ id: string; title: string; ownerPageTitle: string }> }>("/api/collections"),
 
   getCollection: (id: string) =>
-    requestJson<{ data: CollectionData }>(`/api/collections/${encodeURIComponent(id)}`),
+    requestJson<{ data: CollectionData; rowTexts?: Record<string, string> }>(`/api/collections/${encodeURIComponent(id)}`),
 
   ensureCollection: (id: string, ownerPageId: string, initialData: CollectionData) =>
     requestJson<{ data: CollectionData }>("/api/collections", {

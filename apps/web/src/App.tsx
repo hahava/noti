@@ -131,12 +131,19 @@ async function buildAIPageContext(blocks: readonly unknown[] | undefined): Promi
   const collections = await Promise.all(
     templateCollectionIds(blocks ?? []).map(async (id) => {
       try {
-        const { data } = await workspaceApi.getCollection(id);
-        const pageIds = contextRows(data).flatMap((row) => (row.linkedPageId ? [row.linkedPageId] : []));
-        const chars = rowExcerptChars(data);
+        const { data, rowTexts = {} } = await workspaceApi.getCollection(id);
+        const rows = contextRows(data);
+        const chars = rowExcerptChars(data, rowTexts);
+        // 행 본문: 옆 창에 쓴 글(rowTexts)이 있으면 그것, 없으면 연결된 문서 본문 앞부분
+        const pageIds = rows.flatMap((row) => (row.linkedPageId && !rowTexts[row.id] ? [row.linkedPageId] : []));
         const previews = pageIds.length ? (await workspaceApi.getPagePreviews(pageIds, chars)).previews : {};
-        const excerpts = Object.fromEntries(Object.entries(previews).map(([id, preview]) => [id, preview.deleted ? "" : preview.excerpt]));
-        return collectionContextText(data, excerpts);
+        const bodies: Record<string, string> = {};
+        for (const row of rows) {
+          const preview = row.linkedPageId ? previews[row.linkedPageId] : undefined;
+          const body = rowTexts[row.id] || (preview && !preview.deleted ? preview.excerpt : "");
+          if (body) bodies[row.id] = body.slice(0, chars);
+        }
+        return collectionContextText(data, bodies);
       } catch {
         return ""; // 컬렉션을 못 읽어도 본문만으로 답한다
       }

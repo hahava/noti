@@ -83,13 +83,79 @@ export async function listCollectionsFromDb(_userId?: string): Promise<Array<{ i
   return result.rows.map((row) => ({ id: String(row.id), title: String(row.title), ownerPageTitle: String(row.owner_page_title) }));
 }
 
-export async function getCollectionFromDb(id: string, _userId?: string): Promise<CollectionData | null> {
+export async function getCollectionFromDb(
+  id: string,
+  _userId?: string,
+): Promise<{ data: CollectionData; rowTexts: Record<string, string> } | null> {
   assertCollectionId(id);
   const result = await pool.query(
-    "SELECT c.initial_data FROM collections c JOIN pages p ON p.id = c.owner_page_id WHERE c.id = $1 AND p.deleted_at IS NULL",
+    "SELECT c.initial_data, c.row_texts FROM collections c JOIN pages p ON p.id = c.owner_page_id WHERE c.id = $1 AND p.deleted_at IS NULL",
     [id],
   );
-  return result.rowCount ? asCollectionData(result.rows[0].initial_data) : null;
+  return result.rowCount
+    ? { data: asCollectionData(result.rows[0].initial_data), rowTexts: result.rows[0].row_texts ?? {} }
+    : null;
+}
+
+/** BlockNote Yjs 본문을 줄 단위 글자로 (블록 하나 = 한 줄) */
+function fragmentPlainText(fragment: Y.XmlFragment): string {
+  const lines: string[] = [];
+  const textOf = (node: Y.XmlElement | Y.XmlText | Y.XmlHook): string => {
+    if (node instanceof Y.XmlText) {
+      return node.toDelta().map((op: { insert?: unknown }) => (typeof op.insert === "string" ? op.insert : "")).join("");
+    }
+    if (node instanceof Y.XmlElement) return node.toArray().map((child) => textOf(child as Y.XmlElement)).join("");
+    return "";
+  };
+  const walk = (node: Y.XmlFragment | Y.XmlElement) => {
+    for (const child of node.toArray()) {
+      if (!(child instanceof Y.XmlElement)) continue;
+      if (child.nodeName === "blockGroup" || child.nodeName === "blockContainer") walk(child);
+      else {
+        const line = textOf(child).trim();
+        if (line) lines.push(line);
+      }
+    }
+  };
+  walk(fragment);
+  return lines.join("\n");
+}
+
+/**
+ * 행을 열었을 때 옆 창에 쓰는 본문(collection-row:<행 id>:body)은 컬렉션 Yjs 문서에만 있어서,
+ * 색인·AI 가 읽을 수 있게 행 id → 글자로 뽑아 collections.row_texts 에 둔다.
+ */
+export function collectionRowTexts(doc: Y.Doc): Record<string, string> {
+  const texts: Record<string, string> = {};
+  for (const name of Array.from(doc.share.keys())) {
+    const match = /^collection-row:(.+):body$/.exec(name);
+    if (!match) continue;
+    const text = fragmentPlainText(doc.getXmlFragment(name));
+    if (text) texts[match[1]] = text;
+  }
+  return texts;
+}
+
+/** 이 기능 전에 저장된 컬렉션의 row_texts 를 채운다 (한 번에 몇 개씩) */
+export async function backfillCollectionRowTexts(limit = 20): Promise<number> {
+  const result = await pool.query<{ collection_id: string; yjs_state: Buffer }>(
+    `SELECT d.collection_id, d.yjs_state FROM collection_documents d JOIN collections c ON c.id = d.collection_id
+      WHERE c.row_texts IS NULL LIMIT $1`,
+    [limit],
+  );
+  for (const row of result.rows) {
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, new Uint8Array(row.yjs_state));
+      await pool.query("UPDATE collections SET row_texts = $2::jsonb WHERE id = $1", [row.collection_id, JSON.stringify(collectionRowTexts(doc))]);
+    } catch (error) {
+      console.error(`[collection] ${row.collection_id} 본문 글자 추출 실패:`, error instanceof Error ? error.message : error);
+      await pool.query("UPDATE collections SET row_texts = '{}'::jsonb WHERE id = $1", [row.collection_id]);
+    } finally {
+      doc.destroy();
+    }
+  }
+  return result.rows.length;
 }
 
 export async function collectionExists(id: string): Promise<boolean> {
@@ -112,6 +178,7 @@ export async function storeCollectionState(id: string, state: Uint8Array): Promi
   const doc = new Y.Doc();
   Y.applyUpdate(doc, state);
   const data = readCollectionMap(collectionMap(doc, id));
+  const rowTexts = collectionRowTexts(doc);
   doc.destroy();
   const client = await pool.connect();
   try {
@@ -122,8 +189,8 @@ export async function storeCollectionState(id: string, state: Uint8Array): Promi
       [id, Buffer.from(state)],
     );
     if (data) await client.query(
-      "UPDATE collections SET title = $2, initial_data = $3::jsonb, updated_at = NOW() WHERE id = $1",
-      [id, data.title, JSON.stringify(data)],
+      "UPDATE collections SET title = $2, initial_data = $3::jsonb, row_texts = $4::jsonb, updated_at = NOW() WHERE id = $1",
+      [id, data.title, JSON.stringify(data), JSON.stringify(rowTexts)],
     );
     await client.query("COMMIT");
   } catch (error) {

@@ -8,11 +8,14 @@ import { getSystemSettingsFromDb, resolveBackgroundAISettings } from "./settings
  */
 
 /**
- * 페이지 색인 해시. 컬렉션 행에 연결된 문서는 행 정보(rc.context)도 넣어 날짜·속성이 바뀌면 다시 색인한다.
- * 행 정보가 없으면 예전 해시와 같아서 기존 색인·임베딩을 다시 만들지 않는다. 쓰는 쿼리는 PAGE_ROW_CONTEXT_JOIN 을 함께 붙인다.
+ * 페이지 색인 해시. 컬렉션 행에 연결된 문서는 행 정보(rc.context), 컬렉션이 놓인 페이지는 행 본문(ct.collections)도 넣어
+ * 바뀌면 다시 색인한다.
+ * 행 정보가 없으면 예전 해시와 같아서 기존 색인·임베딩을 다시 만들지 않는다. 쓰는 쿼리는 PAGE_INDEX_JOINS 를 함께 붙인다.
  */
-export const PAGE_HASH_SQL = "md5(p.title || E'\\n' || p.blocks::text || COALESCE(E'\\n' || rc.context::text, ''))";
-export const PAGE_ROW_CONTEXT_JOIN = "LEFT JOIN page_row_context rc ON rc.page_id = p.id";
+export const PAGE_HASH_SQL =
+  "md5(p.title || E'\\n' || p.blocks::text || COALESCE(E'\\n' || rc.context::text, '') || COALESCE(E'\\n' || ct.collections::text, ''))";
+export const PAGE_INDEX_JOINS =
+  "LEFT JOIN page_row_context rc ON rc.page_id = p.id LEFT JOIN page_collection_texts ct ON ct.page_id = p.id";
 const MIN_PAGES_FOR_ARTICLE = 2;
 
 async function hasPgroonga(): Promise<boolean> {
@@ -34,10 +37,10 @@ export async function getIndexingStatus() {
   }>(
     `SELECT
        (SELECT COUNT(*) FROM pages WHERE deleted_at IS NULL) AS total,
-       (SELECT COUNT(*) FROM pages p JOIN page_index_state s ON s.page_id = p.id ${PAGE_ROW_CONTEXT_JOIN}
+       (SELECT COUNT(*) FROM pages p JOIN page_index_state s ON s.page_id = p.id ${PAGE_INDEX_JOINS}
          WHERE p.deleted_at IS NULL AND s.model = $1 AND s.error IS NULL
            AND s.content_hash = ${PAGE_HASH_SQL}) AS indexed,
-       (SELECT COUNT(*) FROM pages p JOIN page_index_state s ON s.page_id = p.id ${PAGE_ROW_CONTEXT_JOIN}
+       (SELECT COUNT(*) FROM pages p JOIN page_index_state s ON s.page_id = p.id ${PAGE_INDEX_JOINS}
          WHERE p.deleted_at IS NULL AND s.text_hash = ${PAGE_HASH_SQL}) AS text_indexed,
        (SELECT COUNT(*) FROM page_index_state WHERE error IS NOT NULL) AS failed,
        (SELECT COUNT(*) FROM page_embeddings WHERE model = $1) AS chunks,

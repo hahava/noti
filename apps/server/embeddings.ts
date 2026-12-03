@@ -15,10 +15,11 @@ import { DEFAULT_UPLOADS_DIR } from "@noty/core/paths";
 import {
   getIndexingStatus,
   PAGE_HASH_SQL,
-  PAGE_ROW_CONTEXT_JOIN,
+  PAGE_INDEX_JOINS,
   requestFullReindex as clearIndexState,
 } from "@noty/core/maintenance";
 import { collectionRowSummary } from "@noty/shared/collection-context";
+import { backfillCollectionRowTexts } from "./collection-db.js";
 import type { CollectionProperty, CollectionRow } from "@noty/shared/collection-types";
 
 export { embeddingModelKey, embedTexts, testEmbeddingConnection } from "@noty/core/embedding-client";
@@ -174,6 +175,7 @@ export function chunkPage(
   blocks: readonly unknown[],
   attachments: Map<string, AttachmentText> = new Map(),
   rowLine = "",
+  sections: readonly ExtraSection[] = [],
 ): PageChunk[] {
   const { flat, refs } = flattenBlocks(blocks);
   const pageTitle = title.trim() || "제목 없는 문서";
@@ -216,6 +218,14 @@ export function chunkPage(
     }
   }
   flush();
+
+  // 컬렉션 행 본문: 행마다 따로 잘라, 어느 조각이든 어느 행(날짜 등)의 글인지 알 수 있게 한다
+  for (const section of sections) {
+    for (const piece of splitText(section.text)) {
+      const content = `${section.context}\n${piece}`;
+      chunks.push({ kind: "chunk", index: blockChunkCount++, blockId: null, attachmentId: null, content, hash: sha1(content) });
+    }
+  }
 
   // 본문이 비어 있어도 제목으로는 찾을 수 있게 한다.
   if (blockChunkCount === 0 && (title.trim() || rowLine)) {
@@ -401,7 +411,38 @@ async function loadPageAttachments(
  * ------------------------------------------------------------------------ */
 
 type RowContext = { collection?: string; ownerTitle?: string | null; properties?: CollectionProperty[]; row?: CollectionRow };
-type IndexablePage = { id: string; user_id: string | null; title: string; blocks: unknown; content_hash: string; row_context?: RowContext | null };
+type CollectionTexts = {
+  collection?: string;
+  properties?: CollectionProperty[];
+  rows?: CollectionRow[];
+  texts?: Record<string, string>;
+};
+type IndexablePage = {
+  id: string;
+  user_id: string | null;
+  title: string;
+  blocks: unknown;
+  content_hash: string;
+  row_context?: RowContext | null;
+  collection_texts?: CollectionTexts[] | null;
+};
+export type ExtraSection = { context: string; text: string };
+
+/** 페이지에 놓인 컬렉션의 행 본문(옆 창에 쓴 글)을 색인용 구역으로: 맥락에 행 제목·날짜 등 속성을 붙인다 */
+export function collectionTextSections(pageTitle: string, collections: CollectionTexts[] | null | undefined): ExtraSection[] {
+  const sections: ExtraSection[] = [];
+  for (const collection of collections ?? []) {
+    const texts = collection.texts ?? {};
+    for (const row of collection.rows ?? []) {
+      const text = texts[row.id]?.trim();
+      if (!text) continue;
+      const summary = Array.isArray(collection.properties) ? collectionRowSummary(collection.properties, row) : "";
+      const path = [pageTitle.trim() || "제목 없는 문서", collection.collection || "컬렉션", row.title || "제목 없음"].join(" > ");
+      sections.push({ context: summary ? `${path}\n[컬렉션 항목] ${summary}` : `${path}\n[컬렉션 항목]`, text });
+    }
+  }
+  return sections;
+}
 
 /** 컬렉션 행에 연결된 문서: 어느 컬렉션의 어떤 행인지와 속성(날짜 등)을 한 줄로 */
 export function rowContextLine(context: RowContext | null | undefined): string {
@@ -523,13 +564,13 @@ async function writeEmbeddings(settings: EmbeddingSystemSettings, page: Indexabl
  */
 async function findStalePages(model: string, vectorActive: boolean, limit: number) {
   const res = await pool.query<IndexablePage & { text_stale: boolean; vector_stale: boolean }>(
-    `SELECT id, user_id, title, blocks, row_context, content_hash, text_stale, vector_stale FROM (
-       SELECT p.id, p.user_id, p.title, p.blocks, rc.context AS row_context, p.updated_at, ${PAGE_HASH_SQL} AS content_hash,
+    `SELECT id, user_id, title, blocks, row_context, collection_texts, content_hash, text_stale, vector_stale FROM (
+       SELECT p.id, p.user_id, p.title, p.blocks, rc.context AS row_context, ct.collections AS collection_texts, p.updated_at, ${PAGE_HASH_SQL} AS content_hash,
               (s.text_hash IS DISTINCT FROM ${PAGE_HASH_SQL}) AS text_stale,
               ($4::boolean AND (s.page_id IS NULL OR s.model <> $1 OR s.content_hash <> ${PAGE_HASH_SQL})) AS vector_stale
          FROM pages p
          LEFT JOIN page_index_state s ON s.page_id = p.id
-         ${PAGE_ROW_CONTEXT_JOIN}
+         ${PAGE_INDEX_JOINS}
         WHERE p.deleted_at IS NULL
           AND p.updated_at < NOW() - ($3::int * INTERVAL '1 millisecond')
      ) t
@@ -563,6 +604,8 @@ export async function runIndexerTick(): Promise<{
     const lock = await lockClient.query<{ locked: boolean }>("SELECT pg_try_advisory_lock($1) AS locked", [INDEXER_LOCK_KEY]);
     if (!lock.rows[0]?.locked) return result;
     try {
+      // 0) 이 기능 전에 저장된 컬렉션의 행 본문 글자를 채운다 (없으면 바로 끝남).
+      await backfillCollectionRowTexts();
       // 1) 첨부파일 텍스트 추출은 임베딩 설정과 무관하게 진행한다 (키워드 검색에도 쓰임).
       result.extracted = await processPendingAttachments(ATTACHMENTS_PER_TICK);
 
@@ -589,7 +632,13 @@ export async function runIndexerTick(): Promise<{
         let chunks: PageChunk[];
         try {
           const attachments = await loadPageAttachments(blocks, page.user_id);
-          chunks = chunkPage(page.title, blocks, attachments, rowContextLine(page.row_context));
+          chunks = chunkPage(
+            page.title,
+            blocks,
+            attachments,
+            rowContextLine(page.row_context),
+            collectionTextSections(page.title, page.collection_texts),
+          );
           if (page.text_stale) {
             await writeTextChunks(page, chunks);
             result.textIndexed += 1;
