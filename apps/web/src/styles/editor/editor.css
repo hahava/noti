@@ -81,6 +81,21 @@
   font-family: var(--ds-font-mono);
 }
 
+/* BlockNote 기본은 검정 배경 + github-dark 색이라 밝은 에디터에서 너무 어둡다: 노션처럼 밝은 배경 + github-light 색 */
+.bn-editor .bn-block-content[data-content-type="codeBlock"] {
+  background-color: var(--ds-bg-code);
+  color: var(--ds-text-primary);
+  border: 1px solid var(--ds-border-subtle);
+}
+
+.bn-editor .bn-block-content[data-content-type="codeBlock"] .shiki {
+  color: var(--shiki-light);
+}
+
+.bn-editor .bn-block-content[data-content-type="codeBlock"] > div > select {
+  color: var(--ds-text-secondary);
+}
+
 /* 노션 스타일 인라인 코드 (`코드`) 배지 */
 .bn-editor .bn-inline-content code {
   font-family: var(--ds-font-mono);
