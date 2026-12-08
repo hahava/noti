@@ -1,4 +1,5 @@
 import { pool } from "@noty/core/db";
+import { PAGE_ACCESS_CHANGED_CHANNEL } from "./collaboration-page-structure.js";
 
 /**
  * 페이지 권한 (개인 공간 + 공유).
@@ -141,6 +142,7 @@ export async function replacePageShares(pageId: string, ownerId: string, shares:
     for (const [userId, level] of clean) {
       await client.query("INSERT INTO page_shares (page_id, user_id, level) VALUES ($1, $2, $3)", [pageId, userId, level]);
     }
+    await client.query("SELECT pg_notify($1, '')", [PAGE_ACCESS_CHANGED_CHANNEL]);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");

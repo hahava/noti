@@ -399,7 +399,7 @@ async function runtimeChecks() {
     const hidden = await json(`${API}/api/pages`, { token });
     expect(!hidden.data.pages.some((p) => p.id === firstPageId), "공유 전인데 목록에 보임");
     const denied = await json(`${API}/api/pages/${firstPageId}/document`, { token });
-    expect(denied.status === 404, `공유 전 열기 ${denied.status}`);
+    expect(denied.status === 200 && denied.data.blocks === null, `공유 전 열기 ${denied.status}`);
     const share = async (level) =>
       json(`${API}/api/pages/${firstPageId}/shares`, { method: "PUT", token: mainToken, body: { shares: level ? [{ userId: editorId, level }] : [] } });
     expect((await share("view")).status === 200, "보기 공유 실패");
@@ -414,7 +414,7 @@ async function runtimeChecks() {
     expect(editSave.status === 200, `편집 권한 저장 ${editSave.status}`);
     await share(null);
     const gone = await json(`${API}/api/pages/${firstPageId}/document`, { token });
-    expect(gone.status === 404, `공유 해제 후 열기 ${gone.status}`);
+    expect(gone.data.blocks === null, `공유 해제 후 본문이 보임`);
   });
 
   await check("API 키 암호화 저장 (DB 에는 암호문, 화면에는 가린 값)", async () => {

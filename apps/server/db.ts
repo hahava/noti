@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PoolClient } from "pg";
 import { reconcileChildPageBlocks, removePageBlocksFromTree } from "./page-block-structure.js";
-import { PAGE_STRUCTURE_CHANGED_CHANNEL } from "./collaboration-page-structure.js";
+import { PAGE_ACCESS_CHANGED_CHANNEL, PAGE_STRUCTURE_CHANGED_CHANNEL } from "./collaboration-page-structure.js";
 import { loadPageAccess, PageAccessError, requirePageAccess, type AccessLevel } from "./access.js";
 
 
@@ -1101,6 +1101,7 @@ export async function deletePagesBatchInDb(
         }
       }
 
+      await client.query("SELECT pg_notify($1, '')", [PAGE_ACCESS_CHANGED_CHANNEL]);
       const affectedIds = new Set(modifiedParentIds);
       for (const root of rootRows) if (root.parentId && !deletedIds.has(root.parentId)) affectedIds.add(root.parentId);
       for (const pageId of affectedIds) {

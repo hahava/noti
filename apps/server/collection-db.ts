@@ -1,4 +1,4 @@
-import { loadPageAccess, requirePageAccess } from "./access.js";
+import { loadPageAccess, PageAccessError, requirePageAccess } from "./access.js";
 import * as Y from "yjs";
 import { pool } from "./db.js";
 import { collectionMap, initializeCollectionMap, readCollectionMap } from "@noty/shared/collection-yjs";
@@ -35,8 +35,15 @@ export async function ensureCollectionInDb(id: string, ownerPageId: string, init
     await requirePageAccess(userId, String(existing.rows[0].owner_page_id), "view");
     return asCollectionData(existing.rows[0].initial_data);
   }
-  // 본문에 이미 있는 블록의 기록을 처음 만드는 요청이라 보기 권한이면 된다 (읽기 전용 계정과 같은 이유)
-  await requirePageAccess(userId, ownerPageId, "view");
+  // 보기 권한이면 저장된 본문에 이미 그 블록이 있을 때만 기록을 만든다 (블록을 처음 여는 읽기 전용 사용자용)
+  const { level } = await requirePageAccess(userId, ownerPageId, "view");
+  if (level !== "edit") {
+    const inPage = await pool.query(
+      "SELECT 1 FROM pages WHERE id = $1 AND (strpos(blocks::text, $2) > 0 OR strpos(blocks::text, substr($2, 12)) > 0)",
+      [ownerPageId, id],
+    );
+    if (!inPage.rowCount) throw new PageAccessError("이 페이지는 보기만 할 수 있습니다.");
+  }
   const data = migrateLegacyCollectionData({ ...asCollectionData(initial), collectionId: id });
   const doc = new Y.Doc();
   initializeCollectionMap(collectionMap(doc, id), data);

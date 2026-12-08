@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import * as Y from "yjs";
 
 export const PAGE_STRUCTURE_CHANGED_CHANNEL = "noty_page_structure_changed";
+/** 공유를 바꾸거나 페이지를 지웠을 때: 협업 서버가 열린 연결의 권한을 다시 확인한다 */
+export const PAGE_ACCESS_CHANGED_CHANNEL = "noty_page_access_changed";
 
 type XmlChildren = Y.XmlFragment | Y.XmlElement;
 

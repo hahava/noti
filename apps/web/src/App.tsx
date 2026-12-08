@@ -3854,11 +3854,18 @@ export default function App() {
   const handleBulkDeletePages = async (explicitIds?: string[]) => {
     if (isReadOnlyUser) return;
     setContextMenu(null);
-    const idsToDelete = explicitIds ?? Array.from(selectedPageIds);
-    if (idsToDelete.length === 0) return;
+    const pickedIds = explicitIds ?? Array.from(selectedPageIds);
+    // 보기로 공유받은 페이지는 지울 수 없으니 빼고 지운다 (섞이면 서버가 전부 거절함)
+    const idsToDelete = pickedIds.filter((id) => pagesById.get(id)?.access !== "view");
+    const skipped = pickedIds.length - idsToDelete.length;
+    if (idsToDelete.length === 0) {
+      if (skipped > 0) window.alert("보기 권한으로 공유받은 페이지는 삭제할 수 없습니다.");
+      return;
+    }
 
     const confirmed = window.confirm(
-      `선택한 ${idsToDelete.length}개 페이지(하위 페이지 포함)를 휴지통으로 이동하시겠습니까? (30일 내 복구 가능)`,
+      `선택한 ${idsToDelete.length}개 페이지(하위 페이지 포함)를 휴지통으로 이동하시겠습니까? (30일 내 복구 가능)` +
+        (skipped > 0 ? `\n보기 권한 페이지 ${skipped}개는 빼고 지웁니다.` : ""),
     );
     if (!confirmed) return;
 

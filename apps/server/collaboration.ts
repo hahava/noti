@@ -4,7 +4,7 @@ import { Redis } from "@hocuspocus/extension-redis";
 import { Server } from "@hocuspocus/server";
 import type { PoolClient } from "pg";
 import { canEditContent, ensureSchema, getUserBySessionToken, pool } from "./db.js";
-import { PAGE_STRUCTURE_CHANGED_CHANNEL } from "./collaboration-page-structure.js";
+import { PAGE_ACCESS_CHANGED_CHANNEL, PAGE_STRUCTURE_CHANGED_CHANNEL } from "./collaboration-page-structure.js";
 import { syncCollaborationPageReferences } from "./collaboration-page-sync.js";
 import {
   assertCollaborationDocumentExists,
@@ -69,7 +69,6 @@ async function bootstrap() {
       const guardPageId = pageId ?? (collectionId
         ? String((await pool.query("SELECT owner_page_id FROM collections WHERE id = $1", [collectionId])).rows[0]?.owner_page_id ?? "")
         : "");
-      // shortcut: 연결된 뒤에 공유를 끊어도 이미 열린 연결은 다시 접속할 때까지 유지된다, 즉시 끊어야 하면 공유 변경 때 연결을 닫는다.
       const info = guardPageId ? (await loadPageAccess(user.id)).get(guardPageId) : undefined;
       if (!info || info.deleted) throw new Error("Forbidden: 이 페이지를 볼 권한이 없습니다.");
       if (info.level !== "edit") connectionConfig.readOnly = true;
@@ -120,6 +119,34 @@ async function bootstrap() {
     }
   };
 
+  /** 공유가 바뀌거나 페이지가 지워지면 열린 연결을 다시 확인: 권한이 없어진 연결은 끊고, 보기로 낮아지면 읽기 전용으로 */
+  const recheckOpenConnections = async () => {
+    const accessByUser = new Map<string, Awaited<ReturnType<typeof loadPageAccess>>>();
+    for (const [documentName, document] of server.hocuspocus.documents) {
+      const collectionId = documentName.startsWith("collection:") ? documentName.slice("collection:".length) : null;
+      const guardPageId = collectionId
+        ? String((await pool.query("SELECT owner_page_id FROM collections WHERE id = $1", [collectionId])).rows[0]?.owner_page_id ?? "")
+        : documentName.startsWith("page:") ? documentName.slice(5) : "";
+      for (const connection of document.getConnections()) {
+        const userId = connection.context?.user?.id as string | undefined;
+        if (!userId) continue;
+        if (!accessByUser.has(userId)) accessByUser.set(userId, await loadPageAccess(userId));
+        const info = accessByUser.get(userId)!.get(guardPageId);
+        if (!info || info.deleted) connection.close();
+        else if (info.level !== "edit") connection.readOnly = true;
+      }
+    }
+  };
+  let recheckQueued = false;
+  const queueRecheck = () => {
+    if (recheckQueued) return;
+    recheckQueued = true;
+    setTimeout(() => {
+      recheckQueued = false;
+      void recheckOpenConnections().catch((error) => console.error("[Collaboration] 권한 다시 확인 실패", error));
+    }, 100);
+  };
+
   const connectNotificationListener = async () => {
     if (shuttingDown) return;
     let client: PoolClient | null = null;
@@ -146,6 +173,10 @@ async function bootstrap() {
       }
       notificationClient = client;
       client.on("notification", (message) => {
+        if (message.channel === PAGE_ACCESS_CHANGED_CHANNEL) {
+          queueRecheck();
+          return;
+        }
         const pageId = message.payload;
         if (!pageId || !/^[a-zA-Z0-9_-]+$/.test(pageId)) return;
         pendingPages.add(pageId);
@@ -157,6 +188,7 @@ async function bootstrap() {
       });
       client.on("end", reconnect);
       await client.query(`LISTEN ${PAGE_STRUCTURE_CHANGED_CHANNEL}`);
+      await client.query(`LISTEN ${PAGE_ACCESS_CHANGED_CHANNEL}`);
     } catch (error) {
       console.error("[Collaboration] Failed to listen for page changes", error);
       reconnect();

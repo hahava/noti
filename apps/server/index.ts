@@ -452,9 +452,14 @@ const server = http.createServer(async (req, res) => {
     if (docMatch) {
       const pageId = decodeURIComponent(docMatch[1]);
       if (req.method === "GET") {
-        const { level } = await requirePageAccess(authUser.id, pageId, "view");
+        // 없는 페이지(홈 화면 등)와 볼 수 없는 페이지는 똑같이 "본문 없음"으로 답한다 (있는지 여부도 알리지 않음)
+        const info = (await loadPageAccess(authUser.id)).get(pageId);
+        if (!info) {
+          sendJson(res, 200, { blocks: null, path: `postgres://pages/${pageId}`, backlinks: [] });
+          return;
+        }
         const result = await loadDocumentFromDb(pageId, authUser.id);
-        sendJson(res, 200, { ...result, access: level });
+        sendJson(res, 200, { ...result, access: info.level });
         return;
       }
       if (req.method === "PUT") {
