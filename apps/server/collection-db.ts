@@ -39,7 +39,11 @@ export async function ensureCollectionInDb(id: string, ownerPageId: string, init
   const { level } = await requirePageAccess(userId, ownerPageId, "view");
   if (level !== "edit") {
     const inPage = await pool.query(
-      "SELECT 1 FROM pages WHERE id = $1 AND (strpos(blocks::text, $2) > 0 OR strpos(blocks::text, substr($2, 12)) > 0)",
+      // 정확히 일치: 블록 id 가 "collection-<블록id>" 의 블록id 이거나, 블록 dataJson 의 collectionId 가 같다
+      `SELECT 1 FROM pages p WHERE p.id = $1 AND (
+         (left($2, 11) = 'collection-' AND jsonb_path_exists(p.blocks, '$.** ? (@.id == $bid)', jsonb_build_object('bid', substr($2, 12))))
+         OR EXISTS (SELECT 1 FROM jsonb_path_query(p.blocks, '$.**.dataJson') d
+                     WHERE strpos(d #>> '{}', '"collectionId":"' || $2 || '"') > 0))`,
       [ownerPageId, id],
     );
     if (!inPage.rowCount) throw new PageAccessError("이 페이지는 보기만 할 수 있습니다.");
