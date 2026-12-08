@@ -55,6 +55,15 @@ import {
   startDigestWorker,
 } from "./digests.js";
 import { findConcepts, getConceptArticlesForQuery, getConceptDetail, getPageConcepts, getWikiOverview } from "./wiki-concepts.js";
+import {
+  listPageShares,
+  listShareableUsers,
+  loadPageAccess,
+  PageAccessError,
+  replacePageShares,
+  requirePageAccess,
+  visiblePageIds,
+} from "./access.js";
 
 const PORT = Number(process.env.PORT || 4000);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -325,7 +334,7 @@ const server = http.createServer(async (req, res) => {
 
     // 2.1. 그래프 뷰: 페이지(점)와 링크(선)
     if (req.method === "GET" && pathname === "/api/graph") {
-      sendJson(res, 200, await getWorkspaceGraph());
+      sendJson(res, 200, await getWorkspaceGraph(await visiblePageIds(authUser.id)));
       return;
     }
 
@@ -334,13 +343,15 @@ const server = http.createServer(async (req, res) => {
       const ids = (url.searchParams.get("ids") || "").split(",").map((id) => id.trim()).filter(Boolean);
       // AI 채팅이 컬렉션 행 문서 본문을 함께 보낼 때는 더 길게 (최대 2000자)
       const chars = Math.min(2000, Math.max(1, Number(url.searchParams.get("chars")) || 220));
-      sendJson(res, 200, { previews: await getPagePreviews(ids, chars) });
+      const access = await loadPageAccess(authUser.id);
+      sendJson(res, 200, { previews: await getPagePreviews(ids.filter((id) => access.has(id)), chars) });
       return;
     }
 
     // 2.3. 캔버스 내용(카드·선) 읽기 — 페이지 안 미리보기 블록용: GET /api/pages/:id/canvas
     const canvasMatch = pathname.match(/^\/api\/pages\/([^/]+)\/canvas$/);
     if (canvasMatch && req.method === "GET") {
+      await requirePageAccess(authUser.id, decodeURIComponent(canvasMatch[1]), "view");
       const snapshot = await getCanvasSnapshot(decodeURIComponent(canvasMatch[1]));
       sendJson(res, snapshot ? 200 : 404, snapshot ? { canvas: snapshot } : { error: "캔버스를 찾을 수 없습니다." });
       return;
@@ -367,7 +378,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === "/api/trash" && req.method === "GET") {
-      sendJson(res, 200, { pages: await listTrashFromDb() });
+      sendJson(res, 200, { pages: await listTrashFromDb(authUser.id) });
       return;
     }
     const restoreMatch = pathname.match(/^\/api\/trash\/([^/]+)\/restore$/);
@@ -441,11 +452,13 @@ const server = http.createServer(async (req, res) => {
     if (docMatch) {
       const pageId = decodeURIComponent(docMatch[1]);
       if (req.method === "GET") {
+        const { level } = await requirePageAccess(authUser.id, pageId, "view");
         const result = await loadDocumentFromDb(pageId, authUser.id);
-        sendJson(res, 200, result);
+        sendJson(res, 200, { ...result, access: level });
         return;
       }
       if (req.method === "PUT") {
+        await requirePageAccess(authUser.id, pageId, "edit");
         const body = await readJsonBody<{ blocks?: unknown[]; title?: string }>(req);
         if (!Array.isArray(body.blocks)) {
           sendJson(res, 400, { error: "blocks array is required" });
@@ -462,6 +475,7 @@ const server = http.createServer(async (req, res) => {
     if (versionMatch) {
       const pageId = decodeURIComponent(versionMatch[1]);
       const versionId = versionMatch[2] ? decodeURIComponent(versionMatch[2]) : null;
+      await requirePageAccess(authUser.id, pageId, versionMatch[3] ? "edit" : "view");
       if (!versionId && req.method === "GET") {
         sendJson(res, 200, { versions: await listPageVersionsFromDb(pageId) });
         return;
@@ -481,26 +495,29 @@ const server = http.createServer(async (req, res) => {
     // 3.3. LLM 위키 페이지 정리본: GET /api/pages/:id/digest
     const digestMatch = pathname.match(/^\/api\/pages\/([a-zA-Z0-9_-]+)\/digest$/);
     if (digestMatch && req.method === "GET") {
-      const [digest, concepts] = await Promise.all([getPageDigest(digestMatch[1]), getPageConcepts(digestMatch[1])]);
+      await requirePageAccess(authUser.id, digestMatch[1], "view");
+      const visible = await visiblePageIds(authUser.id);
+      const [digest, concepts] = await Promise.all([getPageDigest(digestMatch[1]), getPageConcepts(digestMatch[1], visible)]);
       sendJson(res, 200, { ...digest, concepts });
       return;
     }
 
     // 3.30. LLM 위키 개요 (AI 패널 위키 탭): GET /api/wiki/overview
     if (req.method === "GET" && pathname === "/api/wiki/overview") {
-      sendJson(res, 200, await getWikiOverview());
+      sendJson(res, 200, await getWikiOverview(await visiblePageIds(authUser.id)));
       return;
     }
 
     // 3.31. LLM 위키 개념: GET /api/wiki/concepts?q=&limit=, GET /api/wiki/concepts/:id
     if (req.method === "GET" && pathname === "/api/wiki/concepts") {
       const limit = Number(url.searchParams.get("limit") || 20);
-      sendJson(res, 200, { concepts: await findConcepts(url.searchParams.get("q") || "", Number.isFinite(limit) ? limit : 20) });
+      const visible = await visiblePageIds(authUser.id);
+      sendJson(res, 200, { concepts: await findConcepts(url.searchParams.get("q") || "", Number.isFinite(limit) ? limit : 20, visible) });
       return;
     }
     const conceptMatch = pathname.match(/^\/api\/wiki\/concepts\/(concept-[a-f0-9]{16})$/);
     if (conceptMatch && req.method === "GET") {
-      const detail = await getConceptDetail(conceptMatch[1]);
+      const detail = await getConceptDetail(conceptMatch[1], await visiblePageIds(authUser.id));
       if (!detail) {
         sendJson(res, 404, { error: "개념을 찾을 수 없습니다." });
         return;
@@ -533,6 +550,32 @@ const server = http.createServer(async (req, res) => {
       }
       const result = await deletePagesBatchInDb(body.ids, authUser.id);
       sendJson(res, 200, result);
+      return;
+    }
+
+    // 3.6. 페이지 공유: GET/PUT /api/pages/:id/shares (주인만), GET /api/users (공유할 사람 고르기)
+    const sharesMatch = pathname.match(/^\/api\/pages\/([^/]+)\/shares$/);
+    if (sharesMatch && (req.method === "GET" || req.method === "PUT")) {
+      const pageId = decodeURIComponent(sharesMatch[1]);
+      const info = await requirePageAccess(authUser.id, pageId, "view");
+      if (!info.own) {
+        sendJson(res, 403, { error: "페이지 주인만 공유를 바꿀 수 있습니다." });
+        return;
+      }
+      if (req.method === "GET") {
+        sendJson(res, 200, { shares: await listPageShares(pageId) });
+        return;
+      }
+      const body = await readJsonBody<{ shares?: Array<{ userId: string; level: "view" | "edit" }> }>(req);
+      if (!Array.isArray(body.shares)) {
+        sendJson(res, 400, { error: "shares array is required" });
+        return;
+      }
+      sendJson(res, 200, { shares: await replacePageShares(pageId, authUser.id, body.shares) });
+      return;
+    }
+    if (req.method === "GET" && pathname === "/api/users") {
+      sendJson(res, 200, { users: await listShareableUsers(authUser.id) });
       return;
     }
 
@@ -677,7 +720,7 @@ const server = http.createServer(async (req, res) => {
         if (body.useWorkspace) {
           const retrievalQuery = buildRetrievalQuery(body.messages);
           // 질문과 맞는 개념의 종합 글(LLM 위키)을 먼저 찾고, 근거 조각을 함께 넣는다.
-          conceptArticles = await getConceptArticlesForQuery(retrievalQuery).catch(() => []);
+          conceptArticles = await getConceptArticlesForQuery(retrievalQuery, await visiblePageIds(authUser.id)).catch(() => []);
           const retrieved = await retrieveSources(authUser.id, retrievalQuery);
           sources = retrieved.sources;
           writeEvent({
@@ -729,6 +772,10 @@ const server = http.createServer(async (req, res) => {
   } catch (error) {
     if (error instanceof PageStructureError) {
       sendJson(res, 400, { error: error.message });
+      return;
+    }
+    if (error instanceof PageAccessError) {
+      sendJson(res, error.status, { error: error.message });
       return;
     }
     console.error("[server error]", error);

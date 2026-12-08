@@ -310,3 +310,22 @@ SELECT c.owner_page_id AS page_id,
    -- 블록을 지운 컬렉션은 빼고 (dataJson 에 collectionId 가 없던 블록은 블록 id 로 가리킨다)
    AND (strpos(o.blocks::text, c.id) > 0 OR strpos(o.blocks::text, substr(c.id, 12)) > 0)
  GROUP BY c.owner_page_id;
+
+-- 페이지 공유 (개인 공간). 주인(pages.user_id)은 편집, 공유받은 사람은 그 페이지와 하위 페이지를 보기/편집.
+CREATE TABLE IF NOT EXISTS page_shares (
+  page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  level VARCHAR(8) NOT NULL CHECK (level IN ('view', 'edit')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (page_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_page_shares_user ON page_shares(user_id);
+
+-- 하위 페이지의 주인은 최상위 페이지 주인과 같게 맞춘다 (남의 공유 페이지 안에서 만든 페이지도 그 공간 주인의 것).
+WITH RECURSIVE tree AS (
+  SELECT id, user_id AS owner FROM pages WHERE parent_id IS NULL
+  UNION ALL
+  SELECT p.id, tree.owner FROM pages p JOIN tree ON p.parent_id = tree.id
+)
+UPDATE pages p SET user_id = tree.owner FROM tree
+ WHERE p.id = tree.id AND tree.owner IS NOT NULL AND p.user_id IS DISTINCT FROM tree.owner;

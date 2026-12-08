@@ -1,3 +1,4 @@
+import { visiblePageIds } from "./access.js";
 import { getSystemSettingsFromDb, pgroongaAvailable, pool } from "./db.js";
 import { semanticSearch, type ChunkKind } from "./embeddings.js";
 import { findConcepts, type ConceptListItem } from "./wiki-concepts.js";
@@ -148,6 +149,7 @@ async function pgroongaSearch(
   limit: number,
   mode: KeywordMode,
 ): Promise<{ hits: ChunkHit[]; keywords: string[] }> {
+  const visible = await visiblePageIds(userId);
   const run = async (groongaQuery: string, escape: boolean) => {
     const client = await pool.connect();
     try {
@@ -160,9 +162,10 @@ async function pgroongaSearch(
          ${CHUNK_JOINS}
          WHERE c.content &@~ ${queryExpr}
            AND p.deleted_at IS NULL
+           AND p.id = ANY($3::text[])
          ORDER BY score DESC, length(c.content) ASC
          LIMIT $2`,
-        [groongaQuery, limit],
+        [groongaQuery, limit, visible],
       );
       const keywords = await client.query<{ keywords: string[] }>(
         `SELECT pgroonga_query_extract_keywords(${queryExpr}) AS keywords`,
@@ -226,10 +229,11 @@ async function basicKeywordSearch(
      ${CHUNK_JOINS}
      WHERE c.content ILIKE ${mode === "any" ? "ANY" : "ALL"}($1::text[])
        AND p.deleted_at IS NULL
+       AND p.id = ANY($3::text[])
      ORDER BY (SELECT COUNT(*) FROM unnest($1::text[]) AS pattern WHERE c.content ILIKE pattern) DESC,
               length(c.content) ASC
      LIMIT $2`,
-    [patterns, limit],
+    [patterns, limit, await visiblePageIds(userId)],
   );
   return { hits: res.rows.map(toChunkHit), keywords: terms.map(stripKoreanParticle) };
 }
@@ -381,7 +385,7 @@ export async function hybridSearch(userId: string, rawQuery: string, limit = 20)
   }
   const [{ chunks, keywords, engines, semanticError }, concepts] = await Promise.all([
     fuseChunks(userId, query),
-    findConcepts(query, 3).catch(() => [] as ConceptListItem[]),
+    visiblePageIds(userId).then((ids) => findConcepts(query, 3, ids)).catch(() => [] as ConceptListItem[]),
   ]);
 
   // 페이지별로 가장 점수가 높은 조각을 대표로 쓴다. 다른 조각들도 맞으면 조금 가산한다.

@@ -14,6 +14,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import { ShareDialog } from "./ShareDialog";
 import { emptyHistory, recordVisit, stepHistory, type NavHistory } from "./nav-history";
 import {
   BlockNoteEditor,
@@ -1252,8 +1253,9 @@ function EditorPane({
   onAIBridgeChange,
   onAskAI,
 }: EditorPaneProps) {
-  // 읽기 전용 계정: 보기만 한다 (편집·구조 보정·저장을 하지 않음. 서버도 같은 기준으로 막는다).
-  const readOnly = authSession.user.role === "viewer";
+  // 읽기 전용 계정이나 "보기"로 공유받은 페이지: 보기만 한다 (편집·구조 보정·저장을 하지 않음. 서버도 같은 기준으로 막는다).
+  const isViewerAccount = authSession.user.role === "viewer";
+  const readOnly = isViewerAccount || pagesById.get(pageId)?.access === "view";
   const suppressOnChangeRef = useRef(false);
   const reconcilingRef = useRef(false);
   const observedPageBlockIdsRef = useRef<Set<string>>(new Set());
@@ -1871,7 +1873,9 @@ function EditorPane({
       )}
       {readOnly && (
         <div className="page__collab-notice" role="status">
-          읽기 전용 계정입니다. 페이지를 보고 AI에게 질문할 수 있지만, 수정·이동·삭제는 할 수 없습니다.
+          {isViewerAccount
+            ? "읽기 전용 계정입니다. 페이지를 보고 AI에게 질문할 수 있지만, 수정·이동·삭제는 할 수 없습니다."
+            : "보기 권한으로 공유받은 페이지입니다. 내용을 볼 수 있지만 수정할 수는 없습니다."}
         </div>
       )}
       {linkPaste && !readOnly && <LinkPasteMenu editor={editor} state={linkPaste} onClose={() => setLinkPaste(null)} />}
@@ -2411,6 +2415,7 @@ export default function App() {
   );
   // 읽기 전용 계정: 페이지 생성·이동·삭제·이름 변경 같은 쓰기 동작을 화면에서 막는다 (서버도 막음).
   const isReadOnlyUser = authSession?.user.role === "viewer";
+  const [shareTarget, setShareTarget] = useState<{ id: string; title: string } | null>(null);
   const [loginServerHost, setLoginServerHost] = useState<string>(() =>
     getStoredServerHost(),
   );
@@ -3907,6 +3912,16 @@ export default function App() {
     const targetPage = pagesById.get(targetId);
     const nextParentId = placement === "inside" ? targetId : (targetPage?.parentId ?? null);
     if (isDescendantPage(pages, nextParentId, draggedId)) return;
+    // 개인 공간과 공유받은 공간 사이로는 옮기지 않는다 (서버도 막음). 공유받은 페이지의 맨 위는 옮길 수 없다.
+    const spaceOf = (id: string | null): string => {
+      let page = id ? pagesById.get(id) : undefined;
+      while (page?.parentId) page = pagesById.get(page.parentId);
+      return page?.sharedFrom ? page.id : "own";
+    };
+    const dragged = pagesById.get(draggedId);
+    const sameParent = nextParentId === (dragged?.parentId ?? null);
+    if (dragged?.sharedFrom || (!sameParent && spaceOf(draggedId) !== spaceOf(nextParentId ?? targetId))) return;
+    if (dragged?.access === "view" || (nextParentId && pagesById.get(nextParentId)?.access === "view")) return;
 
     await flushAllPendingSaves();
     const oldParentId = pagesById.get(draggedId)?.parentId ?? null;
@@ -4237,7 +4252,41 @@ export default function App() {
     error: "저장 실패",
   };
 
-  const rootPages = pagesByParent.get(null) ?? [];
+  const allRootPages = pagesByParent.get(null) ?? [];
+  const rootPages = allRootPages.filter((page) => !page.sharedFrom);
+  const sharedRootPages = allRootPages.filter((page) => page.sharedFrom);
+  const renderTreeNode = (page: PageItem) => (
+    <PageTreeNode
+      key={page.id}
+      page={page}
+      pagesByParent={pagesByParent}
+      activePageId={activePageId}
+      expandedIds={expandedIds}
+      editingId={editingId}
+      editingTitle={editingTitle}
+      dropIndicator={dropIndicator}
+      depth={0}
+      isMultiSelectMode={isMultiSelectMode}
+      selectedPageIds={selectedPageIds}
+      onToggleSelectPage={handleToggleSelectPage}
+      onSelect={(id, opts) => void handleSelectPage(id, opts)}
+      onToggleExpand={handleToggleExpand}
+      onStartRename={handleStartRename}
+      onChangeEditingTitle={setEditingTitle}
+      onCommitRename={(id) => void handleCommitRename(id)}
+      onCancelRename={handleCancelRename}
+      onCreateChild={(parentId) => void handleCreatePage(parentId)}
+      onOpenContextMenu={(target, x, y) => setContextMenu({ page: target, x, y })}
+      onOpenEmojiPicker={(pageId, x, y) => {
+        setContextMenu(null);
+        setCustomEmojiInput("");
+        setEmojiPicker({ pageId, x, y });
+      }}
+      onDragStartPage={setDraggingPageId}
+      onUpdateDropIndicator={setDropIndicator}
+      onDropPage={(targetId, placement) => void handleDropPage(targetId, placement)}
+    />
+  );
   const visibleSplitTabs = splitTabIds
     .map((id) => tabs.find((t) => t.id === id))
     .filter((t): t is WorkspaceTabItem => Boolean(t));
@@ -4417,40 +4466,20 @@ export default function App() {
 
         <nav className="sidebar-tree">
           <ul className="tree-list">
-            {rootPages.map((page) => (
-              <PageTreeNode
-                key={page.id}
-                page={page}
-                pagesByParent={pagesByParent}
-                activePageId={activePageId}
-                expandedIds={expandedIds}
-                editingId={editingId}
-                editingTitle={editingTitle}
-                dropIndicator={dropIndicator}
-                depth={0}
-                isMultiSelectMode={isMultiSelectMode}
-                selectedPageIds={selectedPageIds}
-                onToggleSelectPage={handleToggleSelectPage}
-                onSelect={(id, opts) => void handleSelectPage(id, opts)}
-                onToggleExpand={handleToggleExpand}
-                onStartRename={handleStartRename}
-                onChangeEditingTitle={setEditingTitle}
-                onCommitRename={(id) => void handleCommitRename(id)}
-                onCancelRename={handleCancelRename}
-                onCreateChild={(parentId) => void handleCreatePage(parentId)}
-                onOpenContextMenu={(target, x, y) => setContextMenu({ page: target, x, y })}
-                onOpenEmojiPicker={(pageId, x, y) => {
-                  setContextMenu(null);
-                  setCustomEmojiInput("");
-                  setEmojiPicker({ pageId, x, y });
-                }}
-                onDragStartPage={setDraggingPageId}
-                onUpdateDropIndicator={setDropIndicator}
-                onDropPage={(targetId, placement) => void handleDropPage(targetId, placement)}
-              />
-            ))}
+            {rootPages.map(renderTreeNode)}
           </ul>
         </nav>
+
+        {sharedRootPages.length > 0 && (
+          <>
+            <div className="sidebar-section-header">
+              <span>공유받은 페이지</span>
+            </div>
+            <nav className="sidebar-tree">
+              <ul className="tree-list">{sharedRootPages.map(renderTreeNode)}</ul>
+            </nav>
+          </>
+        )}
 
         {/* 사이드바 최하단 구분선 및 설정/로그아웃 버튼 */}
         <div className="sidebar-footer">
@@ -4801,6 +4830,7 @@ export default function App() {
         );
       })()}
 
+      {shareTarget && <ShareDialog pageId={shareTarget.id} pageTitle={shareTarget.title} onClose={() => setShareTarget(null)} />}
       {/* 노션 ⌘K 빠른 검색 모달 */}
       {isTrashOpen && (
         <div className="search-modal-backdrop" onClick={() => setIsTrashOpen(false)}>
@@ -5350,6 +5380,19 @@ export default function App() {
                           <HistorySvgIcon />
                         </button>
                       )}
+                      {panePageId && panePageId !== HOME_PAGE_ID && pagesById.get(panePageId)?.own && (
+                        <button
+                          type="button"
+                          className="ds-btn ds-btn--ghost ds-btn--sm topbar-share-btn"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setShareTarget({ id: panePageId, title: pagesById.get(panePageId)?.title || "제목 없는 문서" });
+                          }}
+                          title="이 페이지를 다른 사람과 공유"
+                        >
+                          공유
+                        </button>
+                      )}
                       {panePageId && panePageId !== HOME_PAGE_ID && pagesById.get(panePageId)?.kind !== "canvas" && !isReadOnlyUser && (
                         <button
                           type="button"
@@ -5476,7 +5519,7 @@ export default function App() {
                         authSession={authSession}
                         pages={pages}
                         pagesById={pagesById}
-                        readOnly={isReadOnlyUser}
+                        readOnly={isReadOnlyUser || pagesById.get(panePageId)?.access === "view"}
                         onOpenPage={(id) => void handleSelectPage(id, { targetTabId: paneTab.id })}
                         onCreatePage={handleCreatePageFromCanvas}
                         onRename={(title) => handleRenamePageTitle(panePageId, title)}

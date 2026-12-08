@@ -284,6 +284,7 @@ export type GraphData = {
   links: { source: string; target: string }[];
 };
 
+export type PageShare = { userId: string; username: string; displayName: string; level: "view" | "edit" };
 export type PagePreview = { title: string; icon: string | null; kind: string; excerpt: string; deleted: boolean };
 
 export interface LinkPreviewData {
@@ -476,6 +477,20 @@ export const workspaceApi = {
 
   listTrash: () =>
     requestJson<{ pages: TrashedPageItem[] }>("/api/trash"),
+
+  /** 페이지 공유 (주인만) */
+  getPageShares: (pageId: string) =>
+    requestJson<{ shares: PageShare[] }>(`/api/pages/${encodeURIComponent(pageId)}/shares`),
+
+  setPageShares: (pageId: string, shares: Array<{ userId: string; level: "view" | "edit" }>) =>
+    requestJson<{ shares: PageShare[] }>(`/api/pages/${encodeURIComponent(pageId)}/shares`, {
+      method: "PUT",
+      body: JSON.stringify({ shares }),
+    }),
+
+  /** 공유할 사람 고르기 (나 빼고) */
+  listUsers: () =>
+    requestJson<{ users: Array<{ id: string; username: string; displayName: string }> }>("/api/users"),
 
   restorePage: (id: string) =>
     requestJson<{ pages: PageItem[] }>(`/api/trash/${encodeURIComponent(id)}/restore`, {

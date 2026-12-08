@@ -21,17 +21,19 @@ export interface GraphLink {
   target: string;
 }
 
-export async function getWorkspaceGraph(): Promise<{ nodes: GraphNode[]; links: GraphLink[] }> {
+export async function getWorkspaceGraph(visibleIds: readonly string[]): Promise<{ nodes: GraphNode[]; links: GraphLink[] }> {
   const [pages, links] = await Promise.all([
     pool.query<{ id: string; title: string; icon: string | null; kind: string }>(
-      "SELECT id, title, icon, kind FROM pages WHERE deleted_at IS NULL ORDER BY created_at ASC",
+      "SELECT id, title, icon, kind FROM pages WHERE deleted_at IS NULL AND id = ANY($1::text[]) ORDER BY created_at ASC",
+      [visibleIds],
     ),
     pool.query<{ source_id: string; target_id: string }>(
       `SELECT l.source_id, l.target_id
        FROM page_links l
        JOIN pages s ON s.id = l.source_id AND s.deleted_at IS NULL
        JOIN pages t ON t.id = l.target_id AND t.deleted_at IS NULL
-       WHERE l.source_id <> l.target_id`,
+       WHERE l.source_id <> l.target_id AND l.source_id = ANY($1::text[]) AND l.target_id = ANY($1::text[])`,
+      [visibleIds],
     ),
   ]);
   // 같은 두 페이지 사이의 양방향 링크는 선 하나로 그린다.

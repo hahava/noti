@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { PoolClient } from "pg";
 import { reconcileChildPageBlocks, removePageBlocksFromTree } from "./page-block-structure.js";
 import { PAGE_STRUCTURE_CHANGED_CHANNEL } from "./collaboration-page-structure.js";
+import { loadPageAccess, PageAccessError, requirePageAccess, type AccessLevel } from "./access.js";
 
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -45,6 +46,11 @@ export interface PageRow {
   order: number;
   createdAt: string;
   updatedAt: string;
+  /** 이 사람의 권한 (목록 응답에만) */
+  access?: AccessLevel;
+  own?: boolean;
+  /** 남이 공유한 페이지의 맨 위 → 사이드바 「공유받은 페이지」 (parentId 는 비움) */
+  sharedFrom?: string;
 }
 
 /** 페이지 구조상 허용되지 않는 요청 (API 는 400 으로 응답) */
@@ -382,7 +388,8 @@ export async function ensureUserWorkspace(userId: string): Promise<string> {
   );
 
   const existing = await pool.query(
-    "SELECT id FROM pages WHERE deleted_at IS NULL ORDER BY sort_order ASC, created_at ASC LIMIT 1",
+    "SELECT id FROM pages WHERE deleted_at IS NULL AND user_id = $1 ORDER BY sort_order ASC, created_at ASC LIMIT 1",
+    [userId],
   );
   let firstPageId = existing.rows[0]?.id ? String(existing.rows[0].id) : "";
 
@@ -519,8 +526,8 @@ export async function getActivePageId(
     [userId],
   );
   const candidate = res.rows[0]?.value ? String(res.rows[0].value) : fallbackId;
-  const exists = await pool.query("SELECT 1 FROM pages WHERE id = $1 AND deleted_at IS NULL", [candidate]);
-  return exists.rowCount && exists.rowCount > 0 ? candidate : fallbackId;
+  const info = (await loadPageAccess(userId)).get(candidate);
+  return info && !info.deleted ? candidate : fallbackId;
 }
 
 export async function setActivePageId(
@@ -644,13 +651,26 @@ export async function listPagesFromDb(userId = "user-admin"): Promise<{
   layoutState: WorkspaceLayoutState;
 }> {
   await ensureUserWorkspace(userId);
+  const access = await loadPageAccess(userId);
   const res = await pool.query(
     `SELECT id, kind, title, icon, page_width, parent_id, sort_order, created_at, updated_at
      FROM pages
      WHERE deleted_at IS NULL
      ORDER BY sort_order ASC, created_at ASC`,
   );
-  const pages = res.rows.map(mapPageRow);
+  const pages = res.rows.flatMap((row) => {
+    const info = access.get(String(row.id));
+    if (!info) return [];
+    const page = mapPageRow(row);
+    page.access = info.level;
+    page.own = info.own;
+    // 공유받은 페이지의 부모는 내가 못 보는 페이지라 최상위처럼 보여 준다
+    if (info.sharedRoot) {
+      page.parentId = null;
+      page.sharedFrom = info.ownerName || "다른 사용자";
+    }
+    return [page];
+  });
   const firstId = pages[0]?.id ?? "";
   const activePageId = await getActivePageId(firstId, userId);
   const validPageIds = new Set(pages.map((p) => p.id));
@@ -691,17 +711,21 @@ export async function createPageInDb(
   try {
     await client.query("BEGIN");
 
+    let ownerId = userId;
     if (parentId) {
-      const parent = await client.query("SELECT kind FROM pages WHERE id = $1 AND deleted_at IS NULL", [parentId]);
+      await requirePageAccess(userId, parentId, "edit");
+      const parent = await client.query("SELECT kind, user_id FROM pages WHERE id = $1 AND deleted_at IS NULL", [parentId]);
       if (!parent.rowCount) throw new Error("Parent page not found");
       if (parent.rows[0].kind === "canvas") throw new PageStructureError(CANVAS_PARENT_ERROR);
+      // 남이 공유한 페이지 안에 만든 페이지는 그 공간 주인의 것
+      if (parent.rows[0].user_id) ownerId = String(parent.rows[0].user_id);
     }
 
     const orderRes = await client.query(
       `SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order
        FROM pages
-       WHERE deleted_at IS NULL AND (($1::text IS NULL AND parent_id IS NULL) OR parent_id = $1)`,
-      [parentId],
+       WHERE deleted_at IS NULL AND (($1::text IS NULL AND parent_id IS NULL AND user_id = $2) OR parent_id = $1)`,
+      [parentId, ownerId],
     );
     const nextOrder = Number(orderRes.rows[0]?.next_order ?? 0);
 
@@ -709,7 +733,7 @@ export async function createPageInDb(
       `INSERT INTO pages (id, user_id, title, parent_id, sort_order, blocks, plain_text, kind)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
        RETURNING id, kind, title, icon, page_width, parent_id, sort_order, created_at, updated_at`,
-      [id, userId, title, parentId, nextOrder, JSON.stringify(initialBlocks), title, kind],
+      [id, ownerId, title, parentId, nextOrder, JSON.stringify(initialBlocks), title, kind],
     );
     page = mapPageRow(insertRes.rows[0]);
 
@@ -784,7 +808,7 @@ export async function updatePageInDb(
     await client.query("BEGIN");
 
     const currentRes = await client.query(
-      "SELECT parent_id FROM pages WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+      "SELECT parent_id, user_id FROM pages WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
       [id],
     );
     if (!currentRes.rowCount || currentRes.rowCount === 0) {
@@ -792,6 +816,8 @@ export async function updatePageInDb(
       const { pages } = await listPagesFromDb(userId);
       return { pages };
     }
+    const pageInfo = await requirePageAccess(userId, id, "edit");
+    const pageOwner = currentRes.rows[0].user_id ? String(currentRes.rows[0].user_id) : null;
     const oldParentId = currentRes.rows[0].parent_id
       ? String(currentRes.rows[0].parent_id)
       : null;
@@ -841,6 +867,23 @@ export async function updatePageInDb(
       nextParentId = payload.parentId ?? null;
     }
 
+    // 공유받은 페이지의 맨 위는 부모가 내게 안 보이므로 옮기거나 순서를 바꿀 수 없다.
+    if (nextParentId !== undefined && pageInfo.sharedRoot) {
+      throw new PageAccessError("공유받은 페이지는 옮길 수 없습니다.");
+    }
+    if (nextParentId !== undefined && nextParentId !== oldParentId) {
+      // 다른 사람의 공간으로는 옮길 수 없다. 최상위로 꺼내는 건 주인만.
+      if (!nextParentId && !pageInfo.own) {
+        throw new PageAccessError("공유받은 페이지는 최상위로 옮길 수 없습니다.");
+      }
+      if (nextParentId) {
+        const target = await requirePageAccess(userId, nextParentId, "edit");
+        const targetOwner = await client.query("SELECT user_id FROM pages WHERE id = $1", [nextParentId]);
+        if (!target || String(targetOwner.rows[0]?.user_id ?? "") !== String(pageOwner ?? "")) {
+          throw new PageAccessError("다른 사람의 공간에 있는 페이지 아래로는 옮길 수 없습니다.");
+        }
+      }
+    }
     if (nextParentId !== undefined) {
       if (nextParentId) {
         const liveParent = await client.query(
@@ -856,10 +899,10 @@ export async function updatePageInDb(
           // 같은 부모 내 형제 페이지 목록 조회 후 순서 재배치
           const siblingsRes = await client.query(
             `SELECT id FROM pages
-             WHERE deleted_at IS NULL AND (($1::text IS NULL AND parent_id IS NULL) OR parent_id = $1)
+             WHERE deleted_at IS NULL AND (($1::text IS NULL AND parent_id IS NULL AND user_id = $3) OR parent_id = $1)
                AND id <> $2
              ORDER BY sort_order ASC, created_at ASC`,
-            [nextParentId, id],
+            [nextParentId, id, pageOwner],
           );
           const orderedIds = siblingsRes.rows.map((r) => String(r.id));
           const targetIdx = orderedIds.indexOf(targetId);
@@ -885,9 +928,9 @@ export async function updatePageInDb(
           const orderRes = await client.query(
             `SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order
              FROM pages
-             WHERE deleted_at IS NULL AND (($1::text IS NULL AND parent_id IS NULL) OR parent_id = $1)
+             WHERE deleted_at IS NULL AND (($1::text IS NULL AND parent_id IS NULL AND user_id = $3) OR parent_id = $1)
                AND id <> $2`,
-            [nextParentId, id],
+            [nextParentId, id, pageOwner],
           );
           const nextOrder = Number(orderRes.rows[0]?.next_order ?? 0);
           await client.query(
@@ -948,6 +991,7 @@ export async function reorderChildPagesInDb(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    await requirePageAccess(userId, parentId, "edit");
     const parent = await client.query("SELECT id FROM pages WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", [parentId]);
     if (!parent.rowCount) throw new Error("Parent page not found");
     const currentIds = await listChildPageIdsInTx(client, parentId);
@@ -1003,9 +1047,15 @@ export async function deletePagesBatchInDb(
   let preferredParentId: string | null = null;
   try {
     await client.query("BEGIN");
+    const access = await loadPageAccess(userId);
+    if (cleanIds.some((id) => access.get(id)?.level === "view")) {
+      throw new PageAccessError("보기만 할 수 있는 페이지는 지울 수 없습니다.");
+    }
+    // 볼 수 없는 페이지 id 는 무시한다
+    const allowedIds = cleanIds.filter((id) => access.get(id)?.level === "edit");
     const roots = await client.query(
       "SELECT id, parent_id FROM pages WHERE id = ANY($1::text[]) AND deleted_at IS NULL FOR UPDATE",
-      [cleanIds],
+      [allowedIds],
     );
     const selected = new Set(roots.rows.map((row) => String(row.id)));
     const rootRows = [] as Array<{ id: string; parentId: string | null }>;
@@ -1077,7 +1127,7 @@ export async function purgeExpiredTrash(): Promise<void> {
   await pool.query("DELETE FROM pages WHERE deleted_at < NOW() - INTERVAL '30 days'");
 }
 
-export async function listTrashFromDb(): Promise<TrashedPageRow[]> {
+export async function listTrashFromDb(userId: string): Promise<TrashedPageRow[]> {
   await purgeExpiredTrash();
   const result = await pool.query(
     `SELECT root.id, root.title, root.icon, root.parent_id, root.deleted_at,
@@ -1087,7 +1137,8 @@ export async function listTrashFromDb(): Promise<TrashedPageRow[]> {
      WHERE root.deleted_at IS NOT NULL AND root.deleted_root_id = root.id
      GROUP BY root.id ORDER BY root.deleted_at DESC`,
   );
-  return result.rows.map((row) => ({
+  const access = await loadPageAccess(userId);
+  return result.rows.filter((row) => access.get(String(row.id))?.level === "edit").map((row) => ({
     id: String(row.id), title: String(row.title), icon: row.icon ? String(row.icon) : null,
     parentId: row.parent_id ? String(row.parent_id) : null,
     deletedAt: new Date(row.deleted_at).toISOString(),
@@ -1097,6 +1148,7 @@ export async function listTrashFromDb(): Promise<TrashedPageRow[]> {
 }
 
 export async function restorePageFromTrash(id: string, userId = "user-admin"): Promise<{ pages: PageRow[] }> {
+  await requirePageAccess(userId, id, "edit");
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -1132,7 +1184,8 @@ export async function restorePageFromTrash(id: string, userId = "user-admin"): P
   return { pages };
 }
 
-export async function getBacklinksForPage(pageId: string): Promise<PageLinkSummary[]> {
+export async function getBacklinksForPage(pageId: string, userId: string): Promise<PageLinkSummary[]> {
+  const access = await loadPageAccess(userId);
   const res = await pool.query(
     `SELECT p.id, p.title
      FROM page_links pl
@@ -1141,7 +1194,7 @@ export async function getBacklinksForPage(pageId: string): Promise<PageLinkSumma
      ORDER BY p.updated_at DESC`,
     [pageId],
   );
-  return res.rows.map((row) => ({
+  return res.rows.filter((row) => access.has(String(row.id))).map((row) => ({
     id: String(row.id),
     title: String(row.title ?? "제목 없는 문서"),
   }));
@@ -1168,7 +1221,7 @@ export async function loadDocumentFromDb(
   }
 
   await setActivePageId(pageId, userId);
-  const backlinks = await getBacklinksForPage(pageId);
+  const backlinks = await getBacklinksForPage(pageId, userId);
   return {
     blocks: Array.isArray(res.rows[0].blocks) ? (res.rows[0].blocks as unknown[]) : null,
     path: `postgres://pages/${pageId}`,
@@ -1354,7 +1407,7 @@ export async function saveDocumentToDb(
 
   await setActivePageId(pageId, userId);
   const { pages } = await listPagesFromDb(userId);
-  const backlinks = await getBacklinksForPage(pageId);
+  const backlinks = await getBacklinksForPage(pageId, userId);
 
   return {
     path: `postgres://pages/${pageId}`,

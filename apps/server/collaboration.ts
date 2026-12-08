@@ -1,3 +1,4 @@
+import { loadPageAccess } from "./access.js";
 import { Database } from "@hocuspocus/extension-database";
 import { Redis } from "@hocuspocus/extension-redis";
 import { Server } from "@hocuspocus/server";
@@ -63,8 +64,15 @@ async function bootstrap() {
       }
       // 읽기 전용 계정은 문서를 받아 보기만 하고, 보내는 변경은 서버가 무시한다.
       if (!canEditContent(user.role)) connectionConfig.readOnly = true;
-      // 로그인한 사용자는 모든 페이지를 함께 편집할 수 있다 (REST 와 같은 기준).
-      const { pageId } = await assertCollaborationDocumentExists(documentName);
+      const { pageId, collectionId } = await assertCollaborationDocumentExists(documentName);
+      // 페이지 권한 (REST 와 같은 기준): 컬렉션은 그 컬렉션을 가진 페이지의 권한을 따른다.
+      const guardPageId = pageId ?? (collectionId
+        ? String((await pool.query("SELECT owner_page_id FROM collections WHERE id = $1", [collectionId])).rows[0]?.owner_page_id ?? "")
+        : "");
+      // shortcut: 연결된 뒤에 공유를 끊어도 이미 열린 연결은 다시 접속할 때까지 유지된다, 즉시 끊어야 하면 공유 변경 때 연결을 닫는다.
+      const info = guardPageId ? (await loadPageAccess(user.id)).get(guardPageId) : undefined;
+      if (!info || info.deleted) throw new Error("Forbidden: 이 페이지를 볼 권한이 없습니다.");
+      if (info.level !== "edit") connectionConfig.readOnly = true;
       return {
         user,
         pageId,

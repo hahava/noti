@@ -1,3 +1,4 @@
+import { loadPageAccess, requirePageAccess } from "./access.js";
 import * as Y from "yjs";
 import { pool } from "./db.js";
 import { collectionMap, initializeCollectionMap, readCollectionMap } from "@noty/shared/collection-yjs";
@@ -23,14 +24,19 @@ function asCollectionData(value: unknown): CollectionData {
  * 공유 워크스페이스: 로그인한 사용자는 모든 페이지(와 그 안의 컬렉션)에 접근한다.
  * 페이지 목록/본문 REST 와 협업 서버가 같은 기준을 쓴다. userId 인자는 호출 호환을 위해 남겨 둔다.
  */
-export async function ensureCollectionInDb(id: string, ownerPageId: string, initial: unknown, _userId?: string): Promise<CollectionData> {
+export async function ensureCollectionInDb(id: string, ownerPageId: string, initial: unknown, userId: string): Promise<CollectionData> {
   assertCollectionId(id);
   if (!/^[a-zA-Z0-9_-]+$/.test(ownerPageId)) throw new Error("Invalid page ID");
   const existing = await pool.query(
-    "SELECT c.initial_data FROM collections c JOIN pages p ON p.id = c.owner_page_id WHERE c.id = $1 AND p.deleted_at IS NULL",
+    "SELECT c.initial_data, c.owner_page_id FROM collections c JOIN pages p ON p.id = c.owner_page_id WHERE c.id = $1 AND p.deleted_at IS NULL",
     [id],
   );
-  if (existing.rowCount) return asCollectionData(existing.rows[0].initial_data);
+  if (existing.rowCount) {
+    await requirePageAccess(userId, String(existing.rows[0].owner_page_id), "view");
+    return asCollectionData(existing.rows[0].initial_data);
+  }
+  // 본문에 이미 있는 블록의 기록을 처음 만드는 요청이라 보기 권한이면 된다 (읽기 전용 계정과 같은 이유)
+  await requirePageAccess(userId, ownerPageId, "view");
   const data = migrateLegacyCollectionData({ ...asCollectionData(initial), collectionId: id });
   const doc = new Y.Doc();
   initializeCollectionMap(collectionMap(doc, id), data);
@@ -68,11 +74,12 @@ export async function ensureCollectionInDb(id: string, ownerPageId: string, init
   }
 }
 
-export async function listCollectionsFromDb(_userId?: string): Promise<Array<{ id: string; title: string; ownerPageTitle: string }>> {
+export async function listCollectionsFromDb(userId: string): Promise<Array<{ id: string; title: string; ownerPageTitle: string }>> {
+  const access = await loadPageAccess(userId);
   // 블록을 지워도 컬렉션 기록은 남는다(실행 취소로 되살릴 수 있게). 연결 목록에는 지금 어느 페이지엔가 놓인 것만 보인다.
   // shortcut: 페이지 본문(JSON) 전체에서 id 를 찾는다, 페이지·컬렉션이 수천 개가 되면 블록↔컬렉션 참조 표를 따로 둔다.
   const result = await pool.query(
-    `SELECT c.id, c.title, p.title AS owner_page_title
+    `SELECT c.id, c.title, p.title AS owner_page_title, c.owner_page_id
      FROM collections c JOIN pages p ON p.id = c.owner_page_id
      WHERE p.deleted_at IS NULL
        -- dataJson 에 collectionId 를 아직 저장하지 않은 블록은 블록 id 로 가리킨다 (collection-<블록 id>)
@@ -80,18 +87,21 @@ export async function listCollectionsFromDb(_userId?: string): Promise<Array<{ i
                    AND (strpos(q.blocks::text, c.id) > 0 OR strpos(q.blocks::text, substr(c.id, 12)) > 0))
      ORDER BY c.created_at DESC`,
   );
-  return result.rows.map((row) => ({ id: String(row.id), title: String(row.title), ownerPageTitle: String(row.owner_page_title) }));
+  return result.rows
+    .filter((row) => access.has(String(row.owner_page_id)))
+    .map((row) => ({ id: String(row.id), title: String(row.title), ownerPageTitle: String(row.owner_page_title) }));
 }
 
 export async function getCollectionFromDb(
   id: string,
-  _userId?: string,
+  userId: string,
 ): Promise<{ data: CollectionData; rowTexts: Record<string, string> } | null> {
   assertCollectionId(id);
   const result = await pool.query(
-    "SELECT c.initial_data, c.row_texts FROM collections c JOIN pages p ON p.id = c.owner_page_id WHERE c.id = $1 AND p.deleted_at IS NULL",
+    "SELECT c.initial_data, c.row_texts, c.owner_page_id FROM collections c JOIN pages p ON p.id = c.owner_page_id WHERE c.id = $1 AND p.deleted_at IS NULL",
     [id],
   );
+  if (result.rowCount && !(await loadPageAccess(userId)).has(String(result.rows[0].owner_page_id))) return null;
   return result.rowCount
     ? { data: asCollectionData(result.rows[0].initial_data), rowTexts: result.rows[0].row_texts ?? {} }
     : null;

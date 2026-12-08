@@ -458,3 +458,8 @@
   background: var(--ds-bg-danger-subtle);
   border-color: transparent;
 }
+
+/* 페이지 공유 */
+.share-modal__level { flex: none; padding: 4px 6px; border: 1px solid var(--ds-border-input); border-radius: var(--ds-radius-sm); background: var(--ds-bg-surface); color: var(--ds-text-primary); }
+.share-modal__add { display: flex; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--ds-border-subtle); }
+.share-modal__add select { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--ds-border-input); border-radius: var(--ds-radius-sm); background: var(--ds-bg-surface); color: var(--ds-text-primary); }

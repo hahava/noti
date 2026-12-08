@@ -359,34 +359,55 @@ const LIVE_MENTION_COUNT_SQL = `
   (SELECT COUNT(*)::int FROM wiki_concept_mentions cm JOIN pages p ON p.id = cm.page_id AND p.deleted_at IS NULL
     WHERE cm.concept_id = c.id)`;
 
+/** 내가 볼 수 있는 페이지(visibleParam 번째 인자, text[])에서만 센 언급 수 */
+const visibleMentionCountSql = (visibleParam: number) => `
+  (SELECT COUNT(*)::int FROM wiki_concept_mentions cm JOIN pages p ON p.id = cm.page_id AND p.deleted_at IS NULL
+    WHERE cm.concept_id = c.id AND cm.page_id = ANY($${visibleParam}::text[]))`;
+
+/**
+ * 권한 거르기: 출처 페이지를 모두 볼 수 있는 항목만 남긴다.
+ * 요약 문단은 여러 문서가 섞여 있어 나눌 수 없으므로, 언급한 페이지를 모두 볼 수 있을 때만 보여 준다.
+ */
+function visibleArticle(article: ConceptArticle, visible: ReadonlySet<string>, allMentionsVisible: boolean): ConceptArticle {
+  const keep = (item: { text: string; pageIds: string[] }) => item.pageIds.length > 0 && item.pageIds.every((id) => visible.has(id));
+  return {
+    summary: allMentionsVisible ? article.summary : "",
+    points: article.points.filter(keep),
+    conflicts: article.conflicts.filter(keep),
+  };
+}
+
 /**
  * 질의와 맞는 개념: 개념 이름이 질의에 들어 있거나, 질의의 단어(2글자 이상)가 개념 이름에 들어 있는 것.
  * 질의가 비어 있으면 많이 언급된 개념 순.
  */
-export async function findConcepts(query: string, limit = 5): Promise<ConceptListItem[]> {
+export async function findConcepts(query: string, limit: number, visibleIds: readonly string[]): Promise<ConceptListItem[]> {
   const normalizedQuery = normalizeConceptName(query);
   const terms = Array.from(
     new Set(query.split(/\s+/).map((term) => normalizeConceptName(term)).filter((term) => term.length >= 2)),
   );
   const res = await pool.query(
-    `SELECT c.id, c.name, ${LIVE_MENTION_COUNT_SQL} AS page_count, c.article->>'summary' AS summary
+    `SELECT c.id, c.name, ${visibleMentionCountSql(4)} AS page_count, ${LIVE_MENTION_COUNT_SQL} AS live_count,
+            c.article->>'summary' AS summary
        FROM wiki_concepts c
       WHERE ($1 = '' OR strpos($1, c.normalized_name) > 0
              OR c.normalized_name LIKE ANY (SELECT '%' || t || '%' FROM unnest($2::text[]) AS t))
-        AND ${LIVE_MENTION_COUNT_SQL} > 0
+        AND ${visibleMentionCountSql(4)} > 0
       ORDER BY (strpos($1, c.normalized_name) > 0) DESC, page_count DESC, length(c.normalized_name) ASC
       LIMIT $3`,
-    [normalizedQuery, terms, Math.max(1, Math.min(20, limit))],
+    [normalizedQuery, terms, Math.max(1, Math.min(50, limit)), visibleIds],
   );
   return res.rows.map((row) => ({
     id: String(row.id),
     name: String(row.name),
     pageCount: Number(row.page_count),
-    summary: row.summary ? String(row.summary) : null,
+    // 못 보는 페이지가 섞인 요약은 숨긴다
+    summary: row.summary && Number(row.page_count) === Number(row.live_count) ? String(row.summary) : null,
   }));
 }
 
-export async function getConceptDetail(conceptId: string): Promise<ConceptDetail | null> {
+export async function getConceptDetail(conceptId: string, visibleIds: readonly string[]): Promise<ConceptDetail | null> {
+  const visible = new Set(visibleIds);
   const res = await pool.query(
     `SELECT c.*, ${LIVE_MENTION_COUNT_SQL} AS page_count FROM wiki_concepts c WHERE c.id = $1`,
     [conceptId],
@@ -413,16 +434,20 @@ export async function getConceptDetail(conceptId: string): Promise<ConceptDetail
   );
   const currentHash = hashRes.rows[0]?.source_hash ?? null;
   const digestedPages = hashRes.rows[0]?.page_count ?? 0;
-  const article: ConceptArticle | null = row.article_status === "done" && row.article ? row.article : null;
+  const visibleMentions = mentions.rows.filter((mention) => visible.has(String(mention.id)));
+  if (visibleMentions.length === 0) return null;
+  const allMentionsVisible = visibleMentions.length === mentions.rows.length;
+  const storedArticle: ConceptArticle | null = row.article_status === "done" && row.article ? row.article : null;
+  const article = storedArticle ? visibleArticle(storedArticle, visible, allMentionsVisible) : null;
   return {
     id: String(row.id),
     name: String(row.name),
-    pageCount: Number(row.page_count),
-    summary: article?.summary ?? null,
+    pageCount: visibleMentions.length,
+    summary: article?.summary || null,
     article,
     stale: Boolean(article) && digestedPages >= MIN_PAGES_FOR_ARTICLE && row.article_source_hash !== currentHash,
     articleGeneratedAt: row.article_generated_at ? new Date(row.article_generated_at).toISOString() : null,
-    mentions: mentions.rows.map((mention) => ({
+    mentions: visibleMentions.map((mention) => ({
       pageId: String(mention.id),
       pageTitle: String(mention.title),
       description: String(mention.description ?? ""),
@@ -431,12 +456,15 @@ export async function getConceptDetail(conceptId: string): Promise<ConceptDetail
 }
 
 /** 페이지에서 언급된 개념 (정리본 카드의 개념 링크용) */
-export async function getPageConcepts(pageId: string): Promise<Array<{ id: string; name: string; pageCount: number }>> {
+export async function getPageConcepts(
+  pageId: string,
+  visibleIds: readonly string[],
+): Promise<Array<{ id: string; name: string; pageCount: number }>> {
   const res = await pool.query(
-    `SELECT c.id, c.name, ${LIVE_MENTION_COUNT_SQL} AS page_count
+    `SELECT c.id, c.name, ${visibleMentionCountSql(2)} AS page_count
        FROM wiki_concept_mentions m JOIN wiki_concepts c ON c.id = m.concept_id
       WHERE m.page_id = $1`,
-    [pageId],
+    [pageId, visibleIds],
   );
   return res.rows.map((row) => ({ id: String(row.id), name: String(row.name), pageCount: Number(row.page_count) }));
 }
@@ -447,22 +475,23 @@ export async function getPageConcepts(pageId: string): Promise<Array<{ id: strin
  */
 export async function getConceptArticlesForQuery(
   query: string,
+  visibleIds: readonly string[],
   limit = 3,
 ): Promise<Array<{ name: string; summary: string; points: Array<{ text: string; pageTitles: string[] }>; conflicts: string[] }>> {
-  const concepts = (await findConcepts(query, 8)).slice(0, limit);
+  const concepts = (await findConcepts(query, 8, visibleIds)).slice(0, limit);
   const withTitles = (item: { text: string; pageIds: string[] }, titles: Map<string, string>) => {
     const names = item.pageIds.map((id) => titles.get(id)).filter((title): title is string => Boolean(title));
     return names.length ? `${item.text} (문서: ${names.join(", ")})` : item.text;
   };
   const result = [];
   for (const concept of concepts) {
-    const detail = await getConceptDetail(concept.id);
+    const detail = await getConceptDetail(concept.id, visibleIds);
     if (!detail || detail.mentions.length === 0) continue;
     const titles = new Map(detail.mentions.map((mention) => [mention.pageId, mention.pageTitle]));
     if (detail.article) {
       result.push({
         name: detail.name,
-        summary: detail.article.summary,
+        summary: detail.article.summary || `${detail.mentions.length}개 문서에서 언급된 개념입니다.`,
         points: detail.article.points.map((point) => ({
           text: point.text,
           pageTitles: point.pageIds.map((id) => titles.get(id)).filter((title): title is string => Boolean(title)),
@@ -498,8 +527,11 @@ export interface WikiOverview {
   stats: { pagesWithDigest: number; concepts: number; conceptArticles: number };
 }
 
-export async function getWikiOverview(): Promise<WikiOverview> {
-  const titlesRes = await pool.query<{ id: string; title: string }>("SELECT id, title FROM pages WHERE deleted_at IS NULL");
+export async function getWikiOverview(visibleIds: readonly string[]): Promise<WikiOverview> {
+  const titlesRes = await pool.query<{ id: string; title: string }>(
+    "SELECT id, title FROM pages WHERE deleted_at IS NULL AND id = ANY($1::text[])",
+    [visibleIds],
+  );
   const titles = new Map(titlesRes.rows.map((row) => [row.id, row.title]));
 
   const conflictRes = await pool.query<{ id: string; name: string; conflicts: Array<{ text: string; pageIds: string[] }> }>(
@@ -511,7 +543,9 @@ export async function getWikiOverview(): Promise<WikiOverview> {
   const conflicts: WikiOverview["conflicts"] = [];
   for (const row of conflictRes.rows) {
     for (const conflict of row.conflicts ?? []) {
-      const pageIds = (conflict.pageIds ?? []).filter((id) => titles.has(id));
+      const pageIds = conflict.pageIds ?? [];
+      // 못 보는 페이지가 끼어 있는 불일치는 내용이 새므로 통째로 뺀다
+      if (pageIds.length === 0 || !pageIds.every((id) => titles.has(id))) continue;
       // 같은 페이지들 사이의 같은 불일치가 여러 개념 글에 나오면 하나만 보여준다.
       const key = `${[...pageIds].sort().join(",")}|${normalizeConceptName(conflict.text).slice(0, 40)}`;
       if (seen.has(key)) continue;
@@ -528,18 +562,25 @@ export async function getWikiOverview(): Promise<WikiOverview> {
   const actionRes = await pool.query<{ page_id: string; title: string; action_items: string[] }>(
     `SELECT d.page_id, p.title, d.action_items FROM page_digests d
        JOIN pages p ON p.id = d.page_id AND p.deleted_at IS NULL
-      WHERE d.status = 'done' AND jsonb_array_length(d.action_items) > 0
+      WHERE d.status = 'done' AND jsonb_array_length(d.action_items) > 0 AND p.id = ANY($1::text[])
       ORDER BY p.updated_at DESC`,
+    [visibleIds],
   );
   const actionItems = actionRes.rows
     .flatMap((row) => (row.action_items ?? []).map((text) => ({ text, pageId: row.page_id, pageTitle: row.title })))
     .slice(0, 50);
 
   const [concepts, stats, digestCount] = await Promise.all([
-    findConcepts("", 50),
-    getConceptStats(),
+    findConcepts("", 50, visibleIds),
+    pool.query<{ concepts: number; with_article: number }>(
+      `SELECT COUNT(*)::int AS concepts, COUNT(*) FILTER (WHERE article_status = 'done')::int AS with_article
+         FROM wiki_concepts c WHERE ${visibleMentionCountSql(1)} > 0`,
+      [visibleIds],
+    ).then((r) => ({ concepts: r.rows[0]?.concepts ?? 0, withArticle: r.rows[0]?.with_article ?? 0 })),
     pool.query<{ count: string }>(
-      `SELECT COUNT(*) AS count FROM page_digests d JOIN pages p ON p.id = d.page_id AND p.deleted_at IS NULL WHERE d.status = 'done'`,
+      `SELECT COUNT(*) AS count FROM page_digests d JOIN pages p ON p.id = d.page_id AND p.deleted_at IS NULL
+        WHERE d.status = 'done' AND p.id = ANY($1::text[])`,
+      [visibleIds],
     ),
   ]);
   return {

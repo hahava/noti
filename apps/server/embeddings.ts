@@ -1,3 +1,4 @@
+import { visiblePageIds } from "./access.js";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -757,6 +758,7 @@ export async function semanticSearch(userId: string, query: string, limit = 10):
   const castExpr = spec ? `embedding::${spec.cast}` : "embedding";
   const paramCast = spec ? spec.cast : "vector";
   const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+  const visible = await visiblePageIds(userId);
 
   const client = await pool.connect();
   try {
@@ -779,7 +781,7 @@ export async function semanticSearch(userId: string, query: string, limit = 10):
          FROM (
            SELECT page_id, block_id, kind, chunk_index, attachment_id, content, ${castExpr} <=> $1::${paramCast} AS distance
              FROM page_embeddings
-            WHERE dims = ${dims} AND model = $2
+            WHERE dims = ${dims} AND model = $2 AND page_id = ANY($4::text[])
             ORDER BY ${castExpr} <=> $1::${paramCast}
             LIMIT $3
          ) e
@@ -787,7 +789,7 @@ export async function semanticSearch(userId: string, query: string, limit = 10):
          LEFT JOIN attachments a ON a.id = e.attachment_id
         WHERE p.deleted_at IS NULL
         ORDER BY e.distance`,
-      [toVectorLiteral(vector), embeddingModelKey(settings), safeLimit],
+      [toVectorLiteral(vector), embeddingModelKey(settings), safeLimit, visible],
     );
     await client.query("COMMIT");
     return res.rows.map((row) => ({

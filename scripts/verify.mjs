@@ -386,6 +386,37 @@ async function runtimeChecks() {
     expect(write.status === 403, `쓰기 ${write.status}`);
   });
 
+  await check("페이지 공유: 개인 페이지는 남에게 안 보이고, 보기/편집 공유대로 열림", async () => {
+    const created = await json(`${ADMIN}/api/users`, {
+      method: "POST",
+      token: adminToken,
+      body: { username: "editor1", displayName: "Editor", password: "editor-pass-1", role: "editor" },
+    });
+    expect(created.status === 201, `계정 만들기 ${created.status}`);
+    const login = await json(`${API}/api/auth/login`, { method: "POST", body: { username: "editor1", password: "editor-pass-1" } });
+    const token = login.data.token;
+    const editorId = login.data.user?.id;
+    const hidden = await json(`${API}/api/pages`, { token });
+    expect(!hidden.data.pages.some((p) => p.id === firstPageId), "공유 전인데 목록에 보임");
+    const denied = await json(`${API}/api/pages/${firstPageId}/document`, { token });
+    expect(denied.status === 404, `공유 전 열기 ${denied.status}`);
+    const share = async (level) =>
+      json(`${API}/api/pages/${firstPageId}/shares`, { method: "PUT", token: mainToken, body: { shares: level ? [{ userId: editorId, level }] : [] } });
+    expect((await share("view")).status === 200, "보기 공유 실패");
+    const listed = (await json(`${API}/api/pages`, { token })).data.pages.find((p) => p.id === firstPageId);
+    expect(listed?.sharedFrom && listed.access === "view", `공유받은 페이지로 안 보임 ${JSON.stringify(listed)}`);
+    const doc = await json(`${API}/api/pages/${firstPageId}/document`, { token });
+    const blocks = doc.data.blocks;
+    const viewSave = await json(`${API}/api/pages/${firstPageId}/document`, { method: "PUT", token, body: { blocks } });
+    expect(viewSave.status === 403, `보기 권한 저장 ${viewSave.status}`);
+    await share("edit");
+    const editSave = await json(`${API}/api/pages/${firstPageId}/document`, { method: "PUT", token, body: { blocks } });
+    expect(editSave.status === 200, `편집 권한 저장 ${editSave.status}`);
+    await share(null);
+    const gone = await json(`${API}/api/pages/${firstPageId}/document`, { token });
+    expect(gone.status === 404, `공유 해제 후 열기 ${gone.status}`);
+  });
+
   await check("API 키 암호화 저장 (DB 에는 암호문, 화면에는 가린 값)", async () => {
     const key = "sk-verify-0123456789";
     const saved = await json(`${ADMIN}/api/settings`, {

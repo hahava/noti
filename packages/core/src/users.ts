@@ -239,7 +239,7 @@ export async function revokeUserSessions(userId: string): Promise<number> {
 }
 
 /**
- * 계정 삭제. 공유 워크스페이스라 그 사용자가 만든 페이지는 지우지 않고 transferToUserId 에게 넘긴다.
+ * 계정 삭제. 그 사용자의 개인 공간 페이지는 지우지 않고 transferToUserId 에게 넘긴다 (넘겨받은 사람의 개인 공간으로).
  */
 export async function deleteManagedUser(userId: string, transferToUserId: string): Promise<{ transferredPages: number }> {
   if (userId === transferToUserId) throw new UserAdminError("페이지를 넘겨받을 다른 계정을 선택해 주세요.");

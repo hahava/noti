@@ -284,6 +284,12 @@ export type PageItem = {
   order: number;
   createdAt: string;
   updatedAt: string;
+  /** 내 권한 (없으면 편집) */
+  access?: "view" | "edit";
+  /** 내 페이지 */
+  own?: boolean;
+  /** 남이 공유한 페이지의 맨 위: 공유한 사람 이름 (사이드바 「공유받은 페이지」) */
+  sharedFrom?: string;
 };
 
 export type TrashedPageItem = {
