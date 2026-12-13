@@ -315,11 +315,14 @@ SELECT c.owner_page_id AS page_id,
 CREATE TABLE IF NOT EXISTS page_shares (
   page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  level VARCHAR(8) NOT NULL CHECK (level IN ('view', 'edit')),
+  level VARCHAR(8) NOT NULL CHECK (level IN ('view', 'edit', 'none')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (page_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_page_shares_user ON page_shares(user_id);
+-- none: 상위에서 물려받은 공유를 이 페이지부터 막는다 (1.16)
+ALTER TABLE page_shares DROP CONSTRAINT IF EXISTS page_shares_level_check;
+ALTER TABLE page_shares ADD CONSTRAINT page_shares_level_check CHECK (level IN ('view', 'edit', 'none'));
 
 -- 하위 페이지의 주인은 최상위 페이지 주인과 같게 맞춘다 (남의 공유 페이지 안에서 만든 페이지도 그 공간 주인의 것).
 WITH RECURSIVE tree AS (

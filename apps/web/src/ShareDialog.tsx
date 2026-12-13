@@ -1,11 +1,16 @@
 import { useEffect, useState } from "react";
-import { workspaceApi, type PageShare } from "./api";
+import { workspaceApi, type InheritedShare, type PageShare } from "./api";
 
 type Level = "view" | "edit";
+type Stored = PageShare["level"];
 
-/** 페이지 공유 설정 (주인만 연다). 바꿀 때마다 바로 저장한다. 하위 페이지도 같이 공유된다. */
+/**
+ * 페이지 공유 설정 (주인만 연다). 바꿀 때마다 바로 저장한다. 하위 페이지도 같이 공유된다.
+ * 하위 페이지에서는 상위에서 물려받은 사람도 보여 주고, 이 페이지부터 권한을 바꾸거나 뺄 수 있다.
+ */
 export function ShareDialog({ pageId, pageTitle, onClose }: { pageId: string; pageTitle: string; onClose: () => void }) {
   const [shares, setShares] = useState<PageShare[] | null>(null);
+  const [inherited, setInherited] = useState<InheritedShare[]>([]);
   const [users, setUsers] = useState<Array<{ id: string; username: string; displayName: string }>>([]);
   const [pick, setPick] = useState("");
   const [pickLevel, setPickLevel] = useState<Level>("view");
@@ -18,6 +23,7 @@ export function ShareDialog({ pageId, pageTitle, onClose }: { pageId: string; pa
       .then(([shareRes, userRes]) => {
         if (!alive) return;
         setShares(shareRes.shares);
+        setInherited(shareRes.inherited ?? []);
         setUsers(userRes.users);
       })
       .catch((err) => alive && setError(err instanceof Error ? err.message : "공유 정보를 불러오지 못했습니다."));
@@ -26,11 +32,13 @@ export function ShareDialog({ pageId, pageTitle, onClose }: { pageId: string; pa
     };
   }, [pageId]);
 
-  const save = async (next: Array<{ userId: string; level: Level }>) => {
+  const save = async (next: Array<{ userId: string; level: Stored }>) => {
     setBusy(true);
     setError(null);
     try {
-      setShares((await workspaceApi.setPageShares(pageId, next)).shares);
+      const result = await workspaceApi.setPageShares(pageId, next);
+      setShares(result.shares);
+      setInherited(result.inherited ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "공유를 바꾸지 못했습니다.");
     } finally {
@@ -38,7 +46,15 @@ export function ShareDialog({ pageId, pageTitle, onClose }: { pageId: string; pa
     }
   };
   const current = (shares ?? []).map(({ userId, level }) => ({ userId, level }));
-  const candidates = users.filter((user) => !current.some((share) => share.userId === user.id));
+  const setOwn = (userId: string, level: Stored | null) =>
+    void save(level ? [...current.filter((item) => item.userId !== userId), { userId, level }] : current.filter((item) => item.userId !== userId));
+
+  // 이 페이지에 따로 정한 사람 + 상위에서 물려받은 사람
+  const people = [
+    ...(shares ?? []).map((share) => ({ ...share, inherit: inherited.find((item) => item.userId === share.userId) })),
+    ...inherited.filter((item) => !(shares ?? []).some((share) => share.userId === item.userId)).map((item) => ({ ...item, inherit: item, own: false as const })),
+  ];
+  const candidates = users.filter((user) => !people.some((person) => person.userId === user.id));
 
   return (
     <div className="search-modal-backdrop" onClick={onClose}>
@@ -53,34 +69,46 @@ export function ShareDialog({ pageId, pageTitle, onClose }: { pageId: string; pa
         {error && <p className="trash-modal__error" role="alert">{error}</p>}
         <div className="trash-modal__list">
           {shares === null && !error ? <p className="trash-modal__empty">불러오는 중…</p> : null}
-          {shares !== null && shares.length === 0 ? <p className="trash-modal__empty">아직 나만 보는 페이지입니다.</p> : null}
-          {shares?.map((share) => (
-            <div className="trash-modal__item" key={share.userId}>
-              <div className="trash-modal__details">
-                <strong>{share.displayName}</strong>
-                <span>@{share.username}</span>
+          {shares !== null && people.length === 0 ? <p className="trash-modal__empty">아직 나만 보는 페이지입니다.</p> : null}
+          {people.map((person) => {
+            const ownLevel = "own" in person && person.own === false ? null : (person.level as Stored);
+            const inherit = person.inherit;
+            const value = ownLevel === "none" ? "remove" : (ownLevel ?? inherit?.level ?? "view");
+            const note = inherit
+              ? ownLevel === "none"
+                ? `상위 「${inherit.fromTitle}」에서 공유됨 · 이 페이지부터 공유 안 함`
+                : ownLevel
+                  ? `상위 「${inherit.fromTitle}」와 다르게 설정됨`
+                  : `상위 「${inherit.fromTitle}」에서 공유됨`
+              : null;
+            return (
+              <div className="trash-modal__item" key={person.userId}>
+                <div className="trash-modal__details">
+                  <strong className={ownLevel === "none" ? "share-modal__blocked" : undefined}>{person.displayName}</strong>
+                  <span>@{person.username}{note ? ` · ${note}` : ""}</span>
+                </div>
+                <select
+                  className="share-modal__level"
+                  value={value}
+                  disabled={busy}
+                  aria-label={`${person.displayName} 권한`}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    if (next === "inherit") setOwn(person.userId, null);
+                    // 물려받은 사람은 여기부터 막고(none), 이 페이지에서만 공유한 사람은 그냥 지운다
+                    else if (next === "remove") setOwn(person.userId, inherit ? "none" : null);
+                    else setOwn(person.userId, next as Level);
+                  }}
+                >
+                  <option value="view">보기</option>
+                  <option value="edit">편집</option>
+                  {inherit && ownLevel ? <option value="inherit">상위 설정 따르기 ({inherit.level === "edit" ? "편집" : "보기"})</option> : null}
+                  <option disabled>──────</option>
+                  <option value="remove">{ownLevel === "none" ? "공유 안 함" : "공유 해제"}</option>
+                </select>
               </div>
-              <select
-                className="share-modal__level"
-                value={share.level}
-                disabled={busy}
-                aria-label={`${share.displayName} 권한`}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  void save(
-                    value === "remove"
-                      ? current.filter((item) => item.userId !== share.userId)
-                      : current.map((item) => (item.userId === share.userId ? { ...item, level: value as Level } : item)),
-                  );
-                }}
-              >
-                <option value="view">보기</option>
-                <option value="edit">편집</option>
-                <option disabled>──────</option>
-                <option value="remove">공유 해제</option>
-              </select>
-            </div>
-          ))}
+            );
+          })}
         </div>
         {shares !== null && (
           <div className="share-modal__add">
@@ -107,7 +135,7 @@ export function ShareDialog({ pageId, pageTitle, onClose }: { pageId: string; pa
               className="ds-btn ds-btn--primary ds-btn--sm"
               disabled={busy || !pick}
               onClick={() => {
-                void save([...current, { userId: pick, level: pickLevel }]);
+                setOwn(pick, pickLevel);
                 setPick("");
               }}
             >

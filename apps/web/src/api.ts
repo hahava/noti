@@ -284,7 +284,9 @@ export type GraphData = {
   links: { source: string; target: string }[];
 };
 
-export type PageShare = { userId: string; username: string; displayName: string; level: "view" | "edit" };
+/** none = 상위에서 물려받은 공유를 이 페이지부터 막음 */
+export type PageShare = { userId: string; username: string; displayName: string; level: "view" | "edit" | "none" };
+export type InheritedShare = Omit<PageShare, "level"> & { level: "view" | "edit"; fromPageId: string; fromTitle: string };
 export type PagePreview = { title: string; icon: string | null; kind: string; excerpt: string; deleted: boolean };
 
 export interface LinkPreviewData {
@@ -480,10 +482,10 @@ export const workspaceApi = {
 
   /** 페이지 공유 (주인만) */
   getPageShares: (pageId: string) =>
-    requestJson<{ shares: PageShare[] }>(`/api/pages/${encodeURIComponent(pageId)}/shares`),
+    requestJson<{ shares: PageShare[]; inherited: InheritedShare[] }>(`/api/pages/${encodeURIComponent(pageId)}/shares`),
 
-  setPageShares: (pageId: string, shares: Array<{ userId: string; level: "view" | "edit" }>) =>
-    requestJson<{ shares: PageShare[] }>(`/api/pages/${encodeURIComponent(pageId)}/shares`, {
+  setPageShares: (pageId: string, shares: Array<{ userId: string; level: PageShare["level"] }>) =>
+    requestJson<{ shares: PageShare[]; inherited: InheritedShare[] }>(`/api/pages/${encodeURIComponent(pageId)}/shares`, {
       method: "PUT",
       body: JSON.stringify({ shares }),
     }),

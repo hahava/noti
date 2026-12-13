@@ -56,6 +56,7 @@ import {
 } from "./digests.js";
 import { findConcepts, getConceptArticlesForQuery, getConceptDetail, getPageConcepts, getWikiOverview } from "./wiki-concepts.js";
 import {
+  listInheritedShares,
   listPageShares,
   listShareableUsers,
   loadPageAccess,
@@ -568,15 +569,15 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       if (req.method === "GET") {
-        sendJson(res, 200, { shares: await listPageShares(pageId) });
+        sendJson(res, 200, { shares: await listPageShares(pageId), inherited: await listInheritedShares(pageId) });
         return;
       }
-      const body = await readJsonBody<{ shares?: Array<{ userId: string; level: "view" | "edit" }> }>(req);
+      const body = await readJsonBody<{ shares?: Array<{ userId: string; level: "view" | "edit" | "none" }> }>(req);
       if (!Array.isArray(body.shares)) {
         sendJson(res, 400, { error: "shares array is required" });
         return;
       }
-      sendJson(res, 200, { shares: await replacePageShares(pageId, authUser.id, body.shares) });
+      sendJson(res, 200, { shares: await replacePageShares(pageId, authUser.id, body.shares), inherited: await listInheritedShares(pageId) });
       return;
     }
     if (req.method === "GET" && pathname === "/api/users") {

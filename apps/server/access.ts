@@ -6,10 +6,12 @@ import { PAGE_ACCESS_CHANGED_CHANNEL } from "./collaboration-page-structure.js";
  *
  * - 페이지 주인(pages.user_id)은 최상위 페이지 주인과 같다. 하위 페이지는 부모 주인의 공간에 속한다.
  * - 주인은 편집. 다른 사람은 page_shares 로 공유받은 페이지와 그 하위 페이지만 본다 (보기 / 편집).
- *   위아래에 공유가 겹치면 더 높은 권한을 쓴다.
+ *   하위 페이지에 따로 정한 공유가 있으면 상위에서 물려받은 것보다 우선한다. none 은 그 페이지부터 막는다.
  * - 관리자도 남의 개인 페이지는 못 본다. 읽기 전용 계정은 공유가 "편집"이어도 보기만 된다.
  */
 export type AccessLevel = "view" | "edit";
+/** 저장되는 공유 값: none = 상위에서 물려받은 공유를 여기부터 막음 */
+export type ShareLevel = AccessLevel | "none";
 
 export interface PageAccessInfo {
   level: AccessLevel;
@@ -26,7 +28,7 @@ export interface AccessSourceRow {
   parentId: string | null;
   ownerId: string | null;
   ownerName: string;
-  share: AccessLevel | null;
+  share: ShareLevel | null;
   deleted: boolean;
 }
 
@@ -44,7 +46,7 @@ export function computePageAccess(rows: readonly AccessSourceRow[], userId: stri
   const result = new Map<string, PageAccessInfo>();
   const visit = (row: AccessSourceRow, inherited: AccessLevel | null, parentVisible: boolean) => {
     const own = row.ownerId === userId;
-    const shared: AccessLevel | null = inherited === "edit" || row.share === "edit" ? "edit" : (row.share ?? inherited);
+    const shared: AccessLevel | null = row.share === "none" ? null : (row.share ?? inherited);
     const raw: AccessLevel | null = own ? "edit" : shared;
     if (raw) {
       result.set(row.id, {
@@ -77,7 +79,7 @@ export async function loadPageAccess(userId: string): Promise<Map<string, PageAc
     parentId: row.parent_id ? String(row.parent_id) : null,
     ownerId: row.user_id ? String(row.user_id) : null,
     ownerName: String(row.owner_name),
-    share: row.share === "edit" || row.share === "view" ? row.share : null,
+    share: row.share === "edit" || row.share === "view" || row.share === "none" ? row.share : null,
     deleted: Boolean(row.deleted),
   }));
   return computePageAccess(rows, userId, role !== "viewer");
@@ -107,7 +109,7 @@ export interface PageShare {
   userId: string;
   username: string;
   displayName: string;
-  level: AccessLevel;
+  level: ShareLevel;
 }
 
 export async function listPageShares(pageId: string): Promise<PageShare[]> {
@@ -121,16 +123,41 @@ export async function listPageShares(pageId: string): Promise<PageShare[]> {
     userId: String(row.user_id),
     username: String(row.username),
     displayName: String(row.display_name),
-    level: row.level === "edit" ? "edit" : "view",
+    level: row.level === "edit" || row.level === "none" ? row.level : "view",
   }));
 }
 
+/** 상위 페이지에서 물려받는 공유 (사람마다 가장 가까운 상위 설정, none 이면 물려받지 않음) */
+export async function listInheritedShares(pageId: string): Promise<Array<PageShare & { level: AccessLevel; fromPageId: string; fromTitle: string }>> {
+  const res = await pool.query(
+    `WITH RECURSIVE anc AS (
+       SELECT parent_id AS id, 1 AS depth FROM pages WHERE id = $1 AND parent_id IS NOT NULL
+       UNION ALL
+       SELECT p.parent_id, anc.depth + 1 FROM pages p JOIN anc ON p.id = anc.id WHERE p.parent_id IS NOT NULL
+     )
+     SELECT DISTINCT ON (s.user_id) s.user_id, u.username, u.display_name, s.level, anc.id AS from_id, pg.title
+       FROM anc JOIN page_shares s ON s.page_id = anc.id JOIN users u ON u.id = s.user_id JOIN pages pg ON pg.id = anc.id
+      ORDER BY s.user_id, anc.depth`,
+    [pageId],
+  );
+  return res.rows
+    .filter((row) => row.level === "view" || row.level === "edit")
+    .map((row) => ({
+      userId: String(row.user_id),
+      username: String(row.username),
+      displayName: String(row.display_name),
+      level: row.level as AccessLevel,
+      fromPageId: String(row.from_id),
+      fromTitle: String(row.title ?? ""),
+    }));
+}
+
 /** 공유 목록을 통째로 바꾼다. 주인만 (호출 전에 확인). */
-export async function replacePageShares(pageId: string, ownerId: string, shares: Array<{ userId: string; level: AccessLevel }>): Promise<PageShare[]> {
-  const clean = new Map<string, AccessLevel>();
+export async function replacePageShares(pageId: string, ownerId: string, shares: Array<{ userId: string; level: ShareLevel }>): Promise<PageShare[]> {
+  const clean = new Map<string, ShareLevel>();
   for (const share of shares) {
     if (typeof share?.userId !== "string" || share.userId === ownerId) continue;
-    if (share.level !== "view" && share.level !== "edit") throw new PageAccessError("권한은 보기 또는 편집만 고를 수 있습니다.");
+    if (share.level !== "view" && share.level !== "edit" && share.level !== "none") throw new PageAccessError("권한은 보기, 편집, 공유 안 함만 고를 수 있습니다.");
     clean.set(share.userId, share.level);
   }
   const client = await pool.connect();

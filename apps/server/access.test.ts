@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { computePageAccess, type AccessSourceRow } from "./access";
 
-const row = (id: string, parentId: string | null, ownerId: string, share: "view" | "edit" | null = null): AccessSourceRow => ({
+const row = (id: string, parentId: string | null, ownerId: string, share: "view" | "edit" | "none" | null = null): AccessSourceRow => ({
   id,
   parentId,
   ownerId,
@@ -48,7 +48,25 @@ test("viewer accounts are capped to view; strangers see nothing", () => {
   assert.equal(computePageAccess(guestRows, "guest", true).size, 0);
 });
 
-test("edit share on a parent is not downgraded by a view share below", () => {
-  const tree = [row("a", null, "mom", "edit"), row("b", "a", "mom", "view")];
-  assert.equal(computePageAccess(tree, "dad", true).get("b")?.level, "edit");
+test("a setting on a child page overrides what it inherits", () => {
+  const tree = [row("a", null, "mom", "edit"), row("b", "a", "mom", "view"), row("c", "b", "mom")];
+  const dad = computePageAccess(tree, "dad", true);
+  assert.equal(dad.get("a")?.level, "edit");
+  assert.equal(dad.get("b")?.level, "view", "child downgraded");
+  assert.equal(dad.get("c")?.level, "view", "grandchild follows the child");
+});
+
+test("none blocks a child subtree; a share further down shows up as a shared root", () => {
+  const tree = [
+    row("a", null, "mom", "view"),
+    row("secret", "a", "mom", "none"),
+    row("deep", "secret", "mom"),
+    row("open", "secret", "mom", "edit"),
+    row("sib", "a", "mom"),
+  ];
+  const dad = computePageAccess(tree, "dad", true);
+  assert.deepEqual([...dad.keys()].sort(), ["a", "open", "sib"]);
+  assert.equal(dad.get("open")?.sharedRoot, true, "parent hidden → shown under 공유받은 페이지");
+  assert.equal(dad.get("open")?.level, "edit");
+  assert.equal(computePageAccess(tree, "mom", true).size, 5, "owner unaffected");
 });
