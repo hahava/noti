@@ -249,6 +249,23 @@
   padding: 2px 6px 12px;
 }
 
+/* 공유받은 페이지: 내용만큼만 (최대 40%), 제목줄을 끌어 높이를 바꾼다 */
+.sidebar-tree--shared {
+  flex: 0 1 auto;
+  min-height: 48px;
+  max-height: 40%;
+}
+
+.sidebar-section-header--resizable {
+  cursor: row-resize;
+  user-select: none;
+  touch-action: none;
+}
+
+.sidebar-section-header--resizable:hover {
+  border-top-color: rgba(var(--ds-rgb-accent), 0.5);
+}
+
 .sidebar-footer {
   padding: 6px;
   border-top: 1px solid var(--ds-border-default);

@@ -2461,6 +2461,13 @@ export default function App() {
   );
   const [sidebarWidth, setSidebarWidth] = useState<number>(240);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+  // 「공유받은 페이지」 칸 높이: null 이면 내용만큼 (최대 40%), 제목줄을 끌면 고정 높이로 기억
+  const [sharedTreeHeight, setSharedTreeHeight] = useState<number | null>(() => {
+    const saved = Number(localStorage.getItem("noty.sharedTreeHeight"));
+    return saved > 0 ? saved : null;
+  });
+  const sharedTreeRef = useRef<HTMLElement | null>(null);
+  const sharedDragRef = useRef<{ startY: number; startHeight: number; max: number } | null>(null);
 
   /** 좁은 화면(휴대폰)에서는 사이드바가 본문을 덮는 서랍이라, 페이지를 고르면 닫는다 */
   const closeSidebarIfNarrow = () => {
@@ -4479,10 +4486,39 @@ export default function App() {
 
         {sharedRootPages.length > 0 && (
           <>
-            <div className="sidebar-section-header">
+            <div
+              className="sidebar-section-header sidebar-section-header--resizable"
+              title="끌어서 높이 조절, 두 번 누르면 원래대로"
+              onPointerDown={(event) => {
+                const tree = sharedTreeRef.current;
+                const aside = tree?.closest("aside");
+                if (!tree || !aside) return;
+                event.currentTarget.setPointerCapture(event.pointerId);
+                sharedDragRef.current = { startY: event.clientY, startHeight: tree.offsetHeight, max: aside.clientHeight - 260 };
+              }}
+              onPointerMove={(event) => {
+                const drag = sharedDragRef.current;
+                if (!drag) return;
+                const next = drag.startHeight + (drag.startY - event.clientY);
+                setSharedTreeHeight(Math.round(Math.max(48, Math.min(Math.max(48, drag.max), next))));
+              }}
+              onPointerUp={() => {
+                if (!sharedDragRef.current) return;
+                sharedDragRef.current = null;
+                if (sharedTreeHeight) localStorage.setItem("noty.sharedTreeHeight", String(sharedTreeHeight));
+              }}
+              onDoubleClick={() => {
+                setSharedTreeHeight(null);
+                localStorage.removeItem("noty.sharedTreeHeight");
+              }}
+            >
               <span>공유받은 페이지</span>
             </div>
-            <nav className="sidebar-tree">
+            <nav
+              ref={sharedTreeRef}
+              className="sidebar-tree sidebar-tree--shared"
+              style={sharedTreeHeight ? { height: sharedTreeHeight, maxHeight: "none" } : undefined}
+            >
               <ul className="tree-list">{sharedRootPages.map(renderTreeNode)}</ul>
             </nav>
           </>

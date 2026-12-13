@@ -8,6 +8,7 @@ export function ShareDialog({ pageId, pageTitle, onClose }: { pageId: string; pa
   const [shares, setShares] = useState<PageShare[] | null>(null);
   const [users, setUsers] = useState<Array<{ id: string; username: string; displayName: string }>>([]);
   const [pick, setPick] = useState("");
+  const [pickLevel, setPickLevel] = useState<Level>("view");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -64,21 +65,20 @@ export function ShareDialog({ pageId, pageTitle, onClose }: { pageId: string; pa
                 value={share.level}
                 disabled={busy}
                 aria-label={`${share.displayName} 권한`}
-                onChange={(event) =>
-                  void save(current.map((item) => (item.userId === share.userId ? { ...item, level: event.target.value as Level } : item)))
-                }
+                onChange={(event) => {
+                  const value = event.target.value;
+                  void save(
+                    value === "remove"
+                      ? current.filter((item) => item.userId !== share.userId)
+                      : current.map((item) => (item.userId === share.userId ? { ...item, level: value as Level } : item)),
+                  );
+                }}
               >
                 <option value="view">보기</option>
                 <option value="edit">편집</option>
+                <option disabled>──────</option>
+                <option value="remove">공유 해제</option>
               </select>
-              <button
-                type="button"
-                className="ds-btn ds-btn--outline ds-btn--sm"
-                disabled={busy}
-                onClick={() => void save(current.filter((item) => item.userId !== share.userId))}
-              >
-                빼기
-              </button>
             </div>
           ))}
         </div>
@@ -92,16 +92,26 @@ export function ShareDialog({ pageId, pageTitle, onClose }: { pageId: string; pa
                 </option>
               ))}
             </select>
+            <select
+              className="share-modal__level"
+              value={pickLevel}
+              disabled={busy || candidates.length === 0}
+              onChange={(event) => setPickLevel(event.target.value as Level)}
+              aria-label="줄 권한"
+            >
+              <option value="view">보기</option>
+              <option value="edit">편집</option>
+            </select>
             <button
               type="button"
               className="ds-btn ds-btn--primary ds-btn--sm"
               disabled={busy || !pick}
               onClick={() => {
-                void save([...current, { userId: pick, level: "view" }]);
+                void save([...current, { userId: pick, level: pickLevel }]);
                 setPick("");
               }}
             >
-              보기로 공유
+              공유
             </button>
           </div>
         )}
