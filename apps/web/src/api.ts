@@ -18,6 +18,7 @@ import type {
   TrashedPageItem,
   PageLinkSummary,
   PageVersionSummary,
+  PageAuthorship,
   SavedAttachment,
   SaveResult,
   SystemConfig,
@@ -398,7 +399,9 @@ export const workspaceApi = {
     }>("/api/pages"),
 
   listPageVersions: (pageId: string) =>
-    requestJson<{ versions: PageVersionSummary[] }>(`/api/pages/${encodeURIComponent(pageId)}/versions`),
+    requestJson<{ versions: PageVersionSummary[]; authorship: PageAuthorship | null }>(
+      `/api/pages/${encodeURIComponent(pageId)}/versions`,
+    ),
 
   getPageVersion: (pageId: string, versionId: string) =>
     requestJson<{ version: PageVersionSummary & { blocks: unknown[] } }>(

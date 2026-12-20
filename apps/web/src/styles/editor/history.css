@@ -51,6 +51,21 @@
   font-size: var(--ds-text-md);
   font-weight: 500;
 }
+.page-history__authors {
+  margin: 0;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  color: var(--ds-text-subtle);
+  font-size: var(--ds-text-xs);
+  line-height: 1.6;
+}
+.page-history__editors {
+  overflow: hidden;
+  color: var(--ds-text-secondary);
+  font-size: var(--ds-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .page-history__title {
   overflow: hidden;
   color: var(--ds-text-subtle);

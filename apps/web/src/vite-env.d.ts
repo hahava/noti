@@ -265,6 +265,16 @@ export type PageVersionSummary = {
   id: string;
   title: string;
   editedAt: string;
+  /** 이 상태를 만든 사람들 */
+  editors?: string[];
+};
+
+export type PageAuthorship = {
+  createdAt: string;
+  createdBy: string | null;
+  updatedAt: string;
+  updatedBy: string | null;
+  recentEditors: string[];
 };
 
 export type AuthSession = {

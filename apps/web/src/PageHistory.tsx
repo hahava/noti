@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BlockNoteEditor } from "@blocknote/core";
 import { workspaceApi } from "./api";
-import type { PageVersionSummary } from "./vite-env";
+import type { PageAuthorship, PageVersionSummary } from "./vite-env";
 
 const dateFormat = new Intl.DateTimeFormat("ko-KR", {
   month: "long",
@@ -68,6 +68,7 @@ export function PageHistoryModal({
   onClose: () => void;
 }) {
   const [versions, setVersions] = useState<PageVersionSummary[] | null>(null);
+  const [authorship, setAuthorship] = useState<PageAuthorship | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [preview, setPreview] = useState<unknown[] | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -77,8 +78,9 @@ export function PageHistoryModal({
   useEffect(() => {
     workspaceApi
       .listPageVersions(pageId)
-      .then(({ versions: list }) => {
+      .then(({ versions: list, authorship: info }) => {
         setVersions(list);
+        setAuthorship(info);
         setSelectedId(list[0]?.id ?? null);
       })
       .catch((err) => setError(err instanceof Error ? err.message : "기록을 불러오지 못했습니다."));
@@ -138,6 +140,18 @@ export function PageHistoryModal({
             ✕
           </button>
         </div>
+        {authorship && (
+          <p className="page-history__authors">
+            {authorship.createdBy && <>만든 사람 {authorship.createdBy} · {dateFormat.format(new Date(authorship.createdAt))}</>}
+            {authorship.createdBy && authorship.updatedBy && <br />}
+            {authorship.updatedBy && (
+              <>
+                마지막 수정 {authorship.recentEditors.length > 1 ? authorship.recentEditors.join(", ") : authorship.updatedBy} ·{" "}
+                {dateFormat.format(new Date(authorship.updatedAt))}
+              </>
+            )}
+          </p>
+        )}
         <div className="page-history__body">
           <ul className="page-history__list" aria-label="기록 목록">
             {versions === null && !error && <li className="page-history__empty">불러오는 중…</li>}
@@ -156,6 +170,9 @@ export function PageHistoryModal({
                 >
                   <span className="page-history__time">{dateFormat.format(new Date(version.editedAt))}</span>
                   <span className="page-history__title">{version.title || "제목 없는 문서"}</span>
+                  {version.editors && version.editors.length > 0 && (
+                    <span className="page-history__editors">{version.editors.join(", ")}</span>
+                  )}
                 </button>
               </li>
             ))}

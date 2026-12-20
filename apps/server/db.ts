@@ -730,10 +730,10 @@ export async function createPageInDb(
     const nextOrder = Number(orderRes.rows[0]?.next_order ?? 0);
 
     const insertRes = await client.query(
-      `INSERT INTO pages (id, user_id, title, parent_id, sort_order, blocks, plain_text, kind)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+      `INSERT INTO pages (id, user_id, title, parent_id, sort_order, blocks, plain_text, kind, created_by, updated_by, recent_editors)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $9, ARRAY[$9])
        RETURNING id, kind, title, icon, page_width, parent_id, sort_order, created_at, updated_at`,
-      [id, ownerId, title, parentId, nextOrder, JSON.stringify(initialBlocks), title, kind],
+      [id, ownerId, title, parentId, nextOrder, JSON.stringify(initialBlocks), title, kind, userId],
     );
     page = mapPageRow(insertRes.rows[0]);
 
@@ -825,8 +825,11 @@ export async function updatePageInDb(
     if (typeof payload.title === "string") {
       const cleanTitle = payload.title.trim() || "제목 없는 문서";
       await client.query(
-      "UPDATE pages SET title = $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL",
-        [cleanTitle, id],
+        `UPDATE pages SET title = $1, updated_at = NOW(),
+           updated_by = CASE WHEN title IS DISTINCT FROM $1 THEN $3 ELSE updated_by END,
+           recent_editors = CASE WHEN title IS DISTINCT FROM $1 THEN array_append(array_remove(recent_editors, $3), $3) ELSE recent_editors END
+         WHERE id = $2 AND deleted_at IS NULL`,
+        [cleanTitle, id, userId],
       );
     }
 
@@ -1239,10 +1242,12 @@ const MAX_PAGE_VERSIONS = 100;
  * nextBlocks 를 주면(일반 저장) 본문이 실제로 바뀌고 마지막 기록이 간격보다 오래됐을 때만,
  * null 이면(되돌리기 직전) 항상 남긴다.
  */
+const CHANGED_SQL = "(blocks IS DISTINCT FROM $1::jsonb OR title IS DISTINCT FROM COALESCE($3, title))";
+
 async function snapshotPageInTx(client: PoolClient, pageId: string, nextBlocks: unknown[] | null): Promise<void> {
   const inserted = await client.query(
-    `INSERT INTO page_versions (page_id, title, blocks, edited_at)
-     SELECT p.id, p.title, p.blocks, p.updated_at FROM pages p
+    `INSERT INTO page_versions (page_id, title, blocks, edited_at, editors)
+     SELECT p.id, p.title, p.blocks, p.updated_at, p.recent_editors FROM pages p
      WHERE p.id = $1
        AND ($2::jsonb IS NULL OR (
          p.blocks IS DISTINCT FROM $2::jsonb
@@ -1254,6 +1259,8 @@ async function snapshotPageInTx(client: PoolClient, pageId: string, nextBlocks: 
     [pageId, nextBlocks ? JSON.stringify(nextBlocks) : null, PAGE_VERSION_INTERVAL_MS],
   );
   if (!inserted.rowCount) return;
+  // 남긴 상태를 만든 사람들은 기록으로 넘어갔으니, 다음 구간은 새로 모은다.
+  await client.query("UPDATE pages SET recent_editors = '{}' WHERE id = $1", [pageId]);
   await client.query(
     `DELETE FROM page_versions WHERE page_id = $1 AND id NOT IN (
        SELECT id FROM page_versions WHERE page_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2
@@ -1266,14 +1273,56 @@ export interface PageVersionSummary {
   id: string;
   title: string;
   editedAt: string;
+  /** 이 상태를 만든 사람들 (표시 이름, 기록 기능 전 데이터는 빈 배열) */
+  editors?: string[];
 }
+
+export interface PageAuthorship {
+  createdAt: string;
+  createdBy: string | null;
+  updatedAt: string;
+  updatedBy: string | null;
+  /** 마지막 기록 이후 고친 사람들 */
+  recentEditors: string[];
+}
+
+/** id 배열 → 표시 이름 배열 (순서 유지, 지워진 계정은 뺀다) */
+const editorNamesSql = (column: string) =>
+  `ARRAY(SELECT u.display_name FROM unnest(${column}) WITH ORDINALITY e(id, n) JOIN users u ON u.id = e.id ORDER BY e.n)`;
 
 export async function listPageVersionsFromDb(pageId: string): Promise<PageVersionSummary[]> {
   const res = await pool.query(
-    "SELECT id, title, edited_at FROM page_versions WHERE page_id = $1 ORDER BY created_at DESC, id DESC",
+    `SELECT v.id, v.title, v.edited_at, ${editorNamesSql("v.editors")} AS editors
+     FROM page_versions v WHERE v.page_id = $1 ORDER BY v.created_at DESC, v.id DESC`,
     [pageId],
   );
-  return res.rows.map((row) => ({ id: String(row.id), title: row.title, editedAt: new Date(row.edited_at).toISOString() }));
+  return res.rows.map((row) => ({
+    id: String(row.id),
+    title: row.title,
+    editedAt: new Date(row.edited_at).toISOString(),
+    editors: row.editors ?? [],
+  }));
+}
+
+export async function getPageAuthorshipFromDb(pageId: string): Promise<PageAuthorship | null> {
+  const res = await pool.query(
+    `SELECT p.created_at, p.updated_at, c.display_name AS created_by, u.display_name AS updated_by,
+            ${editorNamesSql("p.recent_editors")} AS recent_editors
+     FROM pages p
+     LEFT JOIN users c ON c.id = p.created_by
+     LEFT JOIN users u ON u.id = p.updated_by
+     WHERE p.id = $1 AND p.deleted_at IS NULL`,
+    [pageId],
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    createdAt: new Date(row.created_at).toISOString(),
+    createdBy: row.created_by ?? null,
+    updatedAt: new Date(row.updated_at).toISOString(),
+    updatedBy: row.updated_by ?? null,
+    recentEditors: row.recent_editors ?? [],
+  };
 }
 
 export async function getPageVersionFromDb(
@@ -1350,26 +1399,18 @@ export async function saveDocumentToDb(
     const plainText = extractDocumentPlainText(nextBlocks);
     const cleanTitle = title?.trim();
 
-    if (cleanTitle) {
-      await client.query(
-        `UPDATE pages
-         SET blocks = $1::jsonb,
-             plain_text = $2,
-             title = $3,
-             updated_at = NOW()
-         WHERE id = $4`,
-        [JSON.stringify(nextBlocks), plainText, cleanTitle, pageId],
-      );
-    } else {
-      await client.query(
-        `UPDATE pages
-         SET blocks = $1::jsonb,
-             plain_text = $2,
-             updated_at = NOW()
-         WHERE id = $3`,
-        [JSON.stringify(nextBlocks), plainText, pageId],
-      );
-    }
+    // 본문이나 제목이 실제로 바뀐 저장만 작성자로 남긴다 (오른쪽 blocks/title 은 바뀌기 전 값).
+    await client.query(
+      `UPDATE pages
+       SET blocks = $1::jsonb,
+           plain_text = $2,
+           title = COALESCE($3, title),
+           updated_at = NOW(),
+           updated_by = CASE WHEN ${CHANGED_SQL} THEN $5 ELSE updated_by END,
+           recent_editors = CASE WHEN ${CHANGED_SQL} THEN array_append(array_remove(recent_editors, $5), $5) ELSE recent_editors END
+       WHERE id = $4`,
+      [JSON.stringify(nextBlocks), plainText, cleanTitle || null, pageId, userId],
+    );
 
     // 서버가 클라이언트 본문의 구조를 보정했다면 다음 Yjs 로드 시 보정된 본문으로 다시 시드되도록 표시하고,
     // 클라이언트가 보낸 본문이 이미 서버 계층과 일치한다면 이전 서버 수정 표시를 해제한다.

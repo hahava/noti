@@ -259,6 +259,12 @@ CREATE TABLE IF NOT EXISTS page_versions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_page_versions_page ON page_versions(page_id, created_at DESC);
+-- 작성자 기록: 만든 사람 / 마지막으로 고친 사람 / 다음 기록에 남길 '이 구간에 고친 사람들'
+ALTER TABLE pages ADD COLUMN IF NOT EXISTS created_by TEXT REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE pages ADD COLUMN IF NOT EXISTS updated_by TEXT REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE pages ADD COLUMN IF NOT EXISTS recent_editors TEXT[] NOT NULL DEFAULT '{}';
+-- 이 기록(본문 상태)을 만든 사람들
+ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS editors TEXT[] NOT NULL DEFAULT '{}';
 
 -- 내 페이지 템플릿: 계정별로 저장한 템플릿 (본문은 저장 시점의 스냅샷, 원본 페이지와 연결되지 않음)
 CREATE TABLE IF NOT EXISTS page_templates (

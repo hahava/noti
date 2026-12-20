@@ -22,6 +22,7 @@ import {
   canEditContent,
   revokeSessionToken,
   saveDocumentToDb,
+  getPageAuthorshipFromDb,
   saveWorkspaceLayoutToDb,
   listPageVersionsFromDb,
   getPageVersionFromDb,
@@ -483,7 +484,8 @@ const server = http.createServer(async (req, res) => {
       const versionId = versionMatch[2] ? decodeURIComponent(versionMatch[2]) : null;
       await requirePageAccess(authUser.id, pageId, versionMatch[3] ? "edit" : "view");
       if (!versionId && req.method === "GET") {
-        sendJson(res, 200, { versions: await listPageVersionsFromDb(pageId) });
+        const [versions, authorship] = await Promise.all([listPageVersionsFromDb(pageId), getPageAuthorshipFromDb(pageId)]);
+        sendJson(res, 200, { versions, authorship });
         return;
       }
       if (versionId && !versionMatch[3] && req.method === "GET") {
