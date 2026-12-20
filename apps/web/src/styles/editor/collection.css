@@ -1925,30 +1925,63 @@
 /* 막대 색 (우클릭 → 색상). 데이터베이스 선택 옵션과 같은 여섯 가지 */
 .ndb-timeline__item--gray,
 .ndb-timeline__item--gray:hover {
-  background: #ededeb;
+  --ndb-bar: #ededeb;
+  background: var(--ndb-bar);
 }
 .ndb-timeline__item--blue,
 .ndb-timeline__item--blue:hover {
-  background: #d8ebfb;
+  --ndb-bar: #d8ebfb;
+  background: var(--ndb-bar);
 }
 .ndb-timeline__item--green,
 .ndb-timeline__item--green:hover {
-  background: #dbf0e1;
+  --ndb-bar: #dbf0e1;
+  background: var(--ndb-bar);
 }
 .ndb-timeline__item--amber,
 .ndb-timeline__item--amber:hover {
-  background: #fdecb3;
+  --ndb-bar: #fdecb3;
+  background: var(--ndb-bar);
 }
 .ndb-timeline__item--purple,
 .ndb-timeline__item--purple:hover {
-  background: #eadcfd;
+  --ndb-bar: #eadcfd;
+  background: var(--ndb-bar);
 }
 .ndb-timeline__item--rose,
 .ndb-timeline__item--rose:hover {
-  background: #ffd6da;
+  --ndb-bar: #ffd6da;
+  background: var(--ndb-bar);
 }
 .ndb-timeline__item[class*="ndb-timeline__item--"]:hover {
   filter: brightness(0.97);
+}
+
+/* 하루짜리인데 제목이 막대에 안 들어가면 마름모(◆)로 그리고 제목은 옆에 쓴다 */
+.ndb-timeline__item.ndb-timeline__item--milestone,
+.ndb-timeline__item.ndb-timeline__item--milestone:hover {
+  background: transparent;
+  box-shadow: none;
+  filter: none;
+}
+.ndb-timeline__item--milestone::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 13px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--ndb-bar, #fff);
+  box-shadow: rgba(15, 15, 15, 0.22) 0 0 0 1px, rgba(15, 15, 15, 0.08) 0 1px 3px;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.ndb-timeline__item--milestone:hover::before {
+  box-shadow: rgba(15, 15, 15, 0.35) 0 0 0 1px, rgba(15, 15, 15, 0.12) 0 2px 5px;
+}
+.ndb-timeline__item--milestone .ndb-timeline__label--outside {
+  padding-left: 4px;
+  color: #37352f;
 }
 
 .ndb-timeline__colors {

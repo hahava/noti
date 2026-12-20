@@ -250,6 +250,7 @@ export function CollectionTimeline({
                 const barWidth = live ? Math.max((live.end - live.start + 1) * dayWidth, 10) : 0;
                 const title = `${row.icon ? `${row.icon} ` : ""}${row.title || "제목 없음"}`;
                 const outside = barWidth < labelWidth(title);
+                const milestone = outside && live !== null && live.end === live.start;
                 return (
                   <div
                     key={row.id}
@@ -267,7 +268,7 @@ export function CollectionTimeline({
                     {!span && ghost(row.id)}
                     {live && (
                       <div
-                        className={`ndb-timeline__item ${row.color ? `ndb-timeline__item--${row.color}` : ""} ${barWidth < 44 ? "ndb-timeline__item--narrow" : ""} ${drag?.rowId === row.id && drag.moved ? "ndb-timeline__item--dragging" : ""}`}
+                        className={`ndb-timeline__item ${row.color ? `ndb-timeline__item--${row.color}` : ""} ${barWidth < 44 ? "ndb-timeline__item--narrow" : ""} ${milestone ? "ndb-timeline__item--milestone" : ""} ${drag?.rowId === row.id && drag.moved ? "ndb-timeline__item--dragging" : ""}`}
                         style={{ left: x(live.start), width: barWidth }}
                         title={`${title} · ${fromDayNumber(live.start)}${live.end > live.start ? ` → ${fromDayNumber(live.end)}` : ""}`}
                         onPointerDown={(e) => startDrag(e, row.id, "move")}

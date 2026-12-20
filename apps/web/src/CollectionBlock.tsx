@@ -22,6 +22,7 @@ import { computeColumnCalculation, computePropertyValue, nextSeriesValue } from 
 import { getStoredAuthSession, resolveUploadUrl, workspaceApi } from "./api";
 import { resolveCollaborationWsUrl } from "./collaboration-url";
 import { CollectionTimeline } from "./CollectionTimeline";
+import { sortByStartDate } from "./timeline";
 export { createDefaultCollectionData } from "@noty/shared/collection-schema";
 
 import type {
@@ -3666,7 +3667,8 @@ function CollectionBlockComponent({
         </Suspense>
       ) : activeView.mode === "timeline" && dateProperty ? (
         <CollectionTimeline
-          rows={filteredAndSortedRows}
+          // 보기에 정렬을 따로 정하지 않았으면 시작일 순으로 줄을 세운다
+          rows={activeSorts.length > 0 ? filteredAndSortedRows : sortByStartDate(filteredAndSortedRows, dateProperty.id, endDateProperty?.id)}
           startPropertyId={dateProperty.id}
           endPropertyId={endDateProperty?.id}
           onChangeDates={(row, start, end) => {

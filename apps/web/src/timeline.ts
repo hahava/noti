@@ -31,6 +31,19 @@ export function rowSpan(startIso: unknown, endIso: unknown): { start: number; en
   return { start, end: end !== null && end >= start ? end : start };
 }
 
+/** 줄 순서: 시작일 → 종료일 순, 날짜 없는 행은 맨 아래 (같으면 원래 순서). 중간 날짜를 나중에 넣어도 계단 모양이 유지된다 */
+export function sortByStartDate<T extends { values?: Record<string, unknown> }>(rows: readonly T[], startId: string, endId?: string): T[] {
+  const key = (row: T) => rowSpan(row.values?.[startId], endId ? row.values?.[endId] : undefined);
+  return rows
+    .map((row, index) => ({ row, index, span: key(row) }))
+    .sort((a, b) =>
+      !a.span || !b.span
+        ? (a.span ? -1 : b.span ? 1 : a.index - b.index)
+        : a.span.start - b.span.start || a.span.end - b.span.end || a.index - b.index,
+    )
+    .map((item) => item.row);
+}
+
 /** 보여 줄 기간: 모든 막대와 오늘을 담고 여유를 둔 뒤 달의 처음·끝에 맞춘다(막대를 조금 옮겨도 기간이 덜 바뀌게). */
 export function timelineRange(spans: Array<{ start: number; end: number }>, today: number, scale: TimelineScale) {
   const pad = { week: 45, month: 120, quarter: 300, year: 730 }[scale];

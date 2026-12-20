@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dragSpan, fromDayNumber, headerGroups, headerTicks, rowSpan, timelineRange, toDayNumber } from "./timeline";
+import { dragSpan, fromDayNumber, headerGroups, headerTicks, rowSpan, sortByStartDate, timelineRange, toDayNumber } from "./timeline";
+
+test("timeline: lanes follow start date, undated rows last, ties keep order", () => {
+  const r = (id: string, s?: string, e?: string) => ({ id, values: { s, e } });
+  const rows = [r("none"), r("late", "2026-12-20"), r("mid-long", "2026-12-10", "2026-12-15"), r("mid", "2026-12-10"), r("early", "2026-12-01")];
+  assert.deepEqual(sortByStartDate(rows, "s", "e").map((x) => x.id), ["early", "mid", "mid-long", "late", "none"]);
+});
 
 test("timeline: day numbers round-trip and spans", () => {
   const d = toDayNumber("2026-03-29")!;
