@@ -6,6 +6,7 @@ import { BlockNoteView } from "@blocknote/mantine";
 import { withCollaboration } from "@blocknote/core/yjs";
 import { ko } from "@blocknote/core/locales";
 import { HocuspocusProvider } from "@hocuspocus/provider";
+import { createCollabProvider, useConnection } from "./connection";
 import * as Y from "yjs";
 import {
   collectionMap,
@@ -1135,6 +1136,8 @@ function CollectionBlockComponent({
     onCollectionDataChange,
   } = useContext(CollectionActionsContext);
 
+  // 서버와 끊기면 쓰지 않는다 (편집 잠금 정책, connection.ts)
+  const { offline } = useConnection();
   const rootRef = useRef<HTMLDivElement>(null);
   const titleInputsRef = useRef<Map<string, HTMLInputElement>>(new Map());
   const pendingFocusRowIdRef = useRef<string | null>(null);
@@ -1181,7 +1184,7 @@ function CollectionBlockComponent({
         const doc = new Y.Doc();
         const auth = getStoredAuthSession();
         if (!auth) return;
-        const provider = new HocuspocusProvider({
+        const provider = createCollabProvider({
           url: resolveCollaborationWsUrl(auth.serverHost),
           name: `collection:${collectionId}`,
           document: doc,
@@ -1297,7 +1300,7 @@ function CollectionBlockComponent({
         const latest = readCollectionMap(map);
         if (active && latest) setRelatedCollections((current) => ({ ...current, [id]: latest }));
       };
-      const provider = new HocuspocusProvider({
+      const provider = createCollabProvider({
         url: resolveCollaborationWsUrl(auth.serverHost),
         name: `collection:${id}`,
         document: doc,
@@ -1394,6 +1397,7 @@ function CollectionBlockComponent({
     updater: (prev: CollectionData) => CollectionData,
     options?: { skipSnapshotSave?: boolean },
   ) => {
+    if (offline) return;
     if (sharedMap) {
       const current = readCollectionMap(sharedMap);
       if (!current) return;
@@ -1544,6 +1548,7 @@ function CollectionBlockComponent({
   };
 
   const handleUpdateRowText = (row: CollectionRow, field: "title" | "text", value: string) => {
+    if (offline) return;
     if (sharedMap && sharedData) {
       sharedMap.doc!.transact(() => editCollectionRowText(sharedMap, row.id, field, row[field] ?? "", value), LOCAL_EDIT);
       onCollectionDataChange?.();
@@ -1553,6 +1558,7 @@ function CollectionBlockComponent({
   };
 
   const handleUpdateCellText = (row: CollectionRow, propertyId: string, value: string) => {
+    if (offline) return;
     if (sharedMap && sharedData) {
       sharedMap.doc!.transact(
         () => editCollectionCellText(sharedMap, row.id, propertyId, String(row.values?.[propertyId] ?? ""), value),

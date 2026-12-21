@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, net, protocol, session, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } = require("electron");
 const { mkdir, readFile, rename, rm, writeFile } = require("node:fs/promises");
 const { randomUUID } = require("node:crypto");
 const path = require("node:path");
@@ -459,6 +459,19 @@ function createWindow() {
       void shell.openExternal(url);
     }
     return { action: "deny" };
+  });
+
+  // 화면이 beforeunload 로 닫기를 막으면(저장 안 된 내용 등) Electron 은 조용히 막기만 하므로 직접 묻는다
+  window.webContents.on("will-prevent-unload", (event) => {
+    const choice = dialog.showMessageBoxSync(window, {
+      type: "warning",
+      buttons: ["닫기", "취소"],
+      defaultId: 1,
+      cancelId: 1,
+      message: "아직 저장되지 않은 내용이 있습니다.",
+      detail: "서버에 올라가지 않은 변경 내용이나 진행 중인 작업이 있습니다. 지금 닫으면 사라질 수 있습니다.",
+    });
+    if (choice === 0) event.preventDefault();
   });
 
   window.webContents.on("console-message", (_event, details) => {

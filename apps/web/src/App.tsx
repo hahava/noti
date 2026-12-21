@@ -67,6 +67,7 @@ import {
   type DefaultReactSuggestionItem,
 } from "@blocknote/react";
 import { HocuspocusProvider } from "@hocuspocus/provider";
+import { createCollabProvider, hasUnsyncedCollabChanges, jitter, markDown, markGaveUp, markUp, MAX_RETRIES, onReconnect, reconnectNow, RETRY_DELAYS, useConnection } from "./connection";
 import { resolveCollaborationWsUrl } from "./collaboration-url";
 import * as Y from "yjs";
 import {
@@ -1255,7 +1256,9 @@ function EditorPane({
 }: EditorPaneProps) {
   // 읽기 전용 계정이나 "보기"로 공유받은 페이지: 보기만 한다 (편집·구조 보정·저장을 하지 않음. 서버도 같은 기준으로 막는다).
   const isViewerAccount = authSession.user.role === "viewer";
-  const readOnly = isViewerAccount || pagesById.get(pageId)?.access === "view";
+  // 서버와 끊기면 저장할 수 없으니 편집을 잠근다 (상단에 빨간 표시)
+  const { offline } = useConnection();
+  const readOnly = isViewerAccount || pagesById.get(pageId)?.access === "view" || offline;
   const suppressOnChangeRef = useRef(false);
   const reconcilingRef = useRef(false);
   const observedPageBlockIdsRef = useRef<Set<string>>(new Set());
@@ -1293,7 +1296,7 @@ function EditorPane({
   const collaborationRejected = collaborationRejectedPageId === pageId;
   const collaborationProvider = useMemo(() => {
     if (!collaborationEnabled || collaborationRejected) return null;
-    return new HocuspocusProvider({
+    return createCollabProvider({
       url: resolveCollaborationWsUrl(authSession.serverHost),
       name: `page:${pageId}`,
       document: collaborationDoc,
@@ -1871,7 +1874,7 @@ function EditorPane({
           창이나 사용자와 실시간으로 공유되지 않습니다.
         </div>
       )}
-      {readOnly && (
+      {readOnly && !offline && (
         <div className="page__collab-notice" role="status">
           {isViewerAccount
             ? "읽기 전용 계정입니다. 페이지를 보고 AI에게 질문할 수 있지만, 수정·이동·삭제는 할 수 없습니다."
@@ -2414,7 +2417,9 @@ export default function App() {
     getStoredAuthSession(),
   );
   // 읽기 전용 계정: 페이지 생성·이동·삭제·이름 변경 같은 쓰기 동작을 화면에서 막는다 (서버도 막음).
-  const isReadOnlyUser = authSession?.user.role === "viewer";
+  const connection = useConnection();
+  // 끊긴 동안에는 읽기 전용 계정처럼 만들기·이동·삭제도 막는다
+  const isReadOnlyUser = authSession?.user.role === "viewer" || connection.offline;
   const [shareTarget, setShareTarget] = useState<{ id: string; title: string } | null>(null);
   const [loginServerHost, setLoginServerHost] = useState<string>(() =>
     getStoredServerHost(),
@@ -2636,16 +2641,56 @@ export default function App() {
         setPages(result.pages);
       }
       setSaveStatesByPageId((prev) => ({ ...prev, [pageId]: "saved" }));
+      saveRetryRef.current.attempt = 0;
+      markUp("save");
     } catch (error) {
       console.error(error);
       setSaveStatesByPageId((prev) => ({ ...prev, [pageId]: "error" }));
+      // 네트워크 실패(fetch 가 TypeError)면 내용을 다시 줄에 세우고 3번까지만 다시 보낸다
+      if (error instanceof TypeError) {
+        if (!pendingSavesRef.current.has(pageId)) {
+          pendingSavesRef.current.set(pageId, { blocks: entry.blocks, title: entry.title });
+        }
+        markDown("save");
+        const retry = saveRetryRef.current;
+        window.clearTimeout(retry.timer);
+        if (retry.attempt < MAX_RETRIES) {
+          retry.timer = window.setTimeout(() => void flushAllPendingSaves(), jitter(RETRY_DELAYS[retry.attempt]));
+          retry.attempt += 1;
+        } else {
+          markGaveUp();
+        }
+      }
     }
   };
+
+  const saveRetryRef = useRef({ attempt: 0, timer: 0 });
+  // 「다시 연결」을 누르거나 브라우저가 온라인으로 돌아오면 밀린 저장을 다시 보낸다
+  useEffect(
+    () =>
+      onReconnect(() => {
+        saveRetryRef.current.attempt = 0;
+        void flushAllPendingSavesRef.current();
+      }),
+    [],
+  );
+  // 서버에 안 올라간 내용이 있으면 창을 닫을 때 확인한다 (Electron 은 main 에서 대화상자를 띄운다)
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (pendingSavesRef.current.size === 0 && !hasUnsyncedCollabChanges()) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   const flushAllPendingSaves = async () => {
     const pageIds = Array.from(pendingSavesRef.current.keys());
     await Promise.all(pageIds.map((id) => flushPendingSaveForPage(id)));
   };
+  const flushAllPendingSavesRef = useRef(flushAllPendingSaves);
+  flushAllPendingSavesRef.current = flushAllPendingSaves;
 
   const loadPageContent = async (
     pageId: string,
@@ -5365,9 +5410,22 @@ export default function App() {
                               </span>
                             ))}
                           </nav>
-                          <span className={`save-state save-state--${paneSaveState}`}>
-                            {saveLabelMap[paneSaveState]}
-                          </span>
+                          {connection.offline ? (
+                            <span className="save-state save-state--error save-state--offline" role="alert">
+                              서버와의 연결이 끊겼습니다
+                              {connection.gaveUp ? (
+                                <button type="button" className="save-state__retry" onClick={reconnectNow}>
+                                  다시 연결
+                                </button>
+                              ) : (
+                                <span className="save-state__hint">· 다시 연결하는 중…</span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className={`save-state save-state--${paneSaveState}`}>
+                              {saveLabelMap[paneSaveState]}
+                            </span>
+                          )}
                         </>
                       ) : (
                         <span className="breadcrumb-btn breadcrumb-btn--active">

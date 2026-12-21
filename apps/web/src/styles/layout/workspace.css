@@ -483,6 +483,30 @@
   color: var(--ds-text-danger);
 }
 
+/* 서버와 끊김: 눈에 띄되 부담스럽지 않게 연한 빨강 */
+.save-state--offline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #d4706b;
+}
+.save-state__hint {
+  font-weight: normal;
+  opacity: 0.8;
+}
+.save-state__retry {
+  padding: 1px 8px;
+  border: 1px solid rgba(212, 112, 107, 0.45);
+  border-radius: var(--ds-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.save-state__retry:hover {
+  background: rgba(212, 112, 107, 0.08);
+}
+
 .page {
   width: 100%;
   min-height: 100%;

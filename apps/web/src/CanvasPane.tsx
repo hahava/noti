@@ -24,7 +24,7 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { HocuspocusProvider } from "@hocuspocus/provider";
+import { createCollabProvider } from "./connection";
 import * as Y from "yjs";
 import {
   CANVAS_PRESET_COLORS,
@@ -479,7 +479,7 @@ function useCanvasDocument(pageId: string, authSession: AuthSession) {
   const [canvas, setCanvas] = useState<CanvasData>(() => readCanvas(doc));
   const [status, setStatus] = useState<"connecting" | "synced" | "error">("connecting");
   useEffect(() => {
-    const provider = new HocuspocusProvider({
+    const provider = createCollabProvider({
       url: resolveCollaborationWsUrl(authSession.serverHost),
       name: `page:${pageId}`,
       document: doc,
