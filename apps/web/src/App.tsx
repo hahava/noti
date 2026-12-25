@@ -461,6 +461,29 @@ const WorkspacePagesContext = createContext<WorkspacePagesContextValue>({
 });
 
 /**
+ * 붙여 넣은 사진 중 바깥 주소(노션 등)는 서버가 받아 첨부로 바꾼다.
+ * 노션 사진 주소는 한 시간쯤 뒤 만료되거나 노션 로그인이 있어야 열려서 그대로 두면 깨진다.
+ */
+async function importPastedImages(editor: any, blocks: any[]) {
+  const external = blocks.filter((block) => block.type === "image" && /^https?:\/\//i.test(block.props?.url ?? "") && !workspaceApi.isOwnUpload(block.props.url));
+  let failed = 0;
+  await Promise.all(
+    external.map(async (block) => {
+      try {
+        const saved = await workspaceApi.importImageFromUrl(block.props.url);
+        // 받는 사이 사용자가 지웠거나 바꿨으면 건드리지 않는다
+        if (editor.getBlock(block.id)?.props?.url === block.props.url) editor.updateBlock(block.id, { props: { url: saved.url } });
+      } catch {
+        failed += 1;
+      }
+    }),
+  );
+  if (failed > 0) {
+    window.alert(`붙여 넣은 사진 ${failed}장은 원본 사이트에서 가져오지 못했습니다. 노션에 직접 올린 사진은 노션 로그인이 있어야 열려서, 그 사진만 따로 복사해 붙여 넣어 주세요.`);
+  }
+}
+
+/**
  * 노션 스타일 본문 일체형 '페이지 블록' (`type: "page"`)
  */
 function PageBlockRow({ pageId }: { pageId: string }) {
@@ -1416,26 +1439,28 @@ function EditorPane({
         // 데이터베이스를 복사해 붙이면 원본과 연결되지 않은 새 표로 만든다 (속성·수식·보기는 그대로, 기록은 비움).
         // 그냥 두면 블록이 같은 데이터베이스 id 를 가져와 원본과 연결되어 버린다.
         const html = event.clipboardData?.getData("blocknote/html") || event.clipboardData?.getData("text/html") || "";
-        if (html.includes('data-content-type="collection"')) {
-          const collect = (blocks: any[], into: any[] = []) => {
-            for (const block of blocks) {
-              into.push(block);
-              if (block.children?.length) collect(block.children, into);
-            }
-            return into;
-          };
-          const before = new Set(collect(currentEditor.document).map((block: any) => block.id));
-          const handled = defaultPasteHandler();
-          window.setTimeout(() => {
+        const collect = (blocks: any[], into: any[] = []) => {
+          for (const block of blocks) {
+            into.push(block);
+            if (block.children?.length) collect(block.children, into);
+          }
+          return into;
+        };
+        // 주소까지 같이 비교: 빈 줄에 붙이면 블록 id 를 그대로 쓰고 내용만 바뀔 수 있다
+        const key = (block: any) => `${block.id}|${block.props?.url ?? ""}`;
+        const before = new Set(collect(currentEditor.document).map(key));
+        const handled = defaultPasteHandler();
+        window.setTimeout(() => {
+          const pasted = collect(currentEditor.document).filter((block: any) => !before.has(key(block)));
+          if (html.includes('data-content-type="collection"')) {
             // 블록에 적혀 있는 양식으로 바로 바꾼다 (원본에 접속하지 않으므로 다른 워크스페이스에서 복사해 와도 된다)
-            const pasted = collect(currentEditor.document).filter((block: any) => block.type === "collection" && !before.has(block.id));
-            for (const block of pasted) {
+            for (const block of pasted.filter((block: any) => block.type === "collection")) {
               currentEditor.updateBlock(block.id, { props: { dataJson: unlinkedCollectionDataJson(block.props.dataJson, false) } } as any);
             }
-          }, 0);
-          return handled;
-        }
-        return defaultPasteHandler();
+          }
+          void importPastedImages(currentEditor, pasted);
+        }, 0);
+        return handled;
       },
       uploadFile: async (file: File) => {
         const saved = await workspaceApi.saveAttachment({

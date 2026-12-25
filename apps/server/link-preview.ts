@@ -91,7 +91,16 @@ function validateUrl(raw: string): URL {
   return url;
 }
 
-function fetchOnce(url: URL): Promise<{ status: number; location?: string; contentType: string; body: Buffer }> {
+interface FetchKind {
+  accept: string;
+  type: RegExp;
+  maxBytes: number;
+  /** 넘치면 앞부분만 쓸지(HTML), 거절할지(파일) */
+  truncate: boolean;
+}
+const HTML_KIND: FetchKind = { accept: "text/html,application/xhtml+xml", type: /text\/html|application\/xhtml/i, maxBytes: MAX_BYTES, truncate: true };
+
+function fetchOnce(url: URL, kind: FetchKind = HTML_KIND): Promise<{ status: number; location?: string; contentType: string; body: Buffer }> {
   return new Promise((resolve, reject) => {
     const client = url.protocol === "https:" ? https : http;
     const req = client.get(
@@ -99,7 +108,7 @@ function fetchOnce(url: URL): Promise<{ status: number; location?: string; conte
       {
         lookup: safeLookup,
         timeout: TIMEOUT_MS,
-        headers: { "User-Agent": "NotyLinkPreview/1.0", Accept: "text/html,application/xhtml+xml" },
+        headers: { "User-Agent": "NotyLinkPreview/1.0", Accept: kind.accept },
       },
       (res) => {
         const status = res.statusCode ?? 0;
@@ -108,7 +117,7 @@ function fetchOnce(url: URL): Promise<{ status: number; location?: string; conte
           res.resume();
           return resolve({ status, location: res.headers.location, contentType, body: Buffer.alloc(0) });
         }
-        if (!/text\/html|application\/xhtml/i.test(contentType)) {
+        if (!kind.type.test(contentType)) {
           res.resume();
           return resolve({ status, contentType, body: Buffer.alloc(0) });
         }
@@ -116,9 +125,13 @@ function fetchOnce(url: URL): Promise<{ status: number; location?: string; conte
         let total = 0;
         res.on("data", (chunk: Buffer) => {
           total += chunk.length;
-          if (total > MAX_BYTES) {
+          if (total > kind.maxBytes) {
+            if (!kind.truncate) {
+              res.destroy();
+              return reject(new LinkPreviewError("파일이 너무 큽니다."));
+            }
             // 앞부분(<head>)만 있으면 충분하다
-            chunks.push(chunk.subarray(0, Math.max(0, chunk.length - (total - MAX_BYTES))));
+            chunks.push(chunk.subarray(0, Math.max(0, chunk.length - (total - kind.maxBytes))));
             res.destroy();
             return resolve({ status, contentType, body: Buffer.concat(chunks) });
           }
@@ -217,4 +230,47 @@ export async function fetchLinkPreview(raw: string): Promise<LinkPreview> {
     return parseLinkPreview(decodeBody(res.body, res.contentType), url.toString());
   }
   throw new LinkPreviewError("리디렉션이 너무 많습니다.");
+}
+
+const IMAGE_KIND: FetchKind = { accept: "image/*", type: /^image\//i, maxBytes: 20 * 1024 * 1024, truncate: false };
+
+function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * 붙여 넣은 바깥 사진을 받아 온다 (노션 등 원본 주소가 만료되거나 로그인이 필요해 깨지는 것을 막으려고 첨부로 옮긴다).
+ * 링크 정보와 같은 내부망 차단·리디렉션 검사를 거치고, 이미지만 20MB 까지 받는다.
+ * 노션의 www.notion.so/image/<원본 주소> 는 로그인이 필요할 수 있어, 실패하면 안에 든 원본 주소로 한 번 더 시도한다.
+ */
+export async function fetchRemoteImage(raw: string): Promise<{ bytes: Buffer; contentType: string; name: string }> {
+  const first = validateUrl(raw);
+  const tries = [first];
+  const inner = first.hostname.endsWith("notion.so") && first.pathname.startsWith("/image/") ? safeDecode(first.pathname.slice("/image/".length)) : "";
+  if (/^https?:\/\//i.test(inner)) tries.push(validateUrl(inner));
+  let lastError: unknown;
+  for (const start of tries) {
+    try {
+      let url = start;
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+        const res = await fetchOnce(url, IMAGE_KIND);
+        if (res.location) {
+          url = validateUrl(new URL(res.location, url).toString());
+          continue;
+        }
+        if (res.status >= 400) throw new LinkPreviewError(`사이트가 오류로 응답했습니다 (${res.status}).`);
+        if (res.body.length === 0) throw new LinkPreviewError("사진이 아닌 주소입니다.");
+        const name = safeDecode(url.pathname.split("/").pop() || "");
+        return { bytes: res.body, contentType: res.contentType.split(";")[0].trim(), name: name || "image" };
+      }
+      throw new LinkPreviewError("리디렉션이 너무 많습니다.");
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
 }

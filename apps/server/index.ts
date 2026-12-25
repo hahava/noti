@@ -35,7 +35,7 @@ import {
   deletePageTemplateFromDb,
   type PageTemplateInput,
 } from "./db.js";
-import { fetchLinkPreview, LinkPreviewError } from "./link-preview.js";
+import { fetchLinkPreview, fetchRemoteImage, LinkPreviewError } from "./link-preview.js";
 import { ensureCollectionInDb, getCollectionFromDb, listCollectionsFromDb } from "./collection-db.js";
 import { AbortedError, buildRetrievalQuery, chatWithAI, streamChatWithAI, type AIChatRequest } from "./ai-chat.js";
 import {
@@ -126,6 +126,28 @@ function extractBearerToken(req: IncomingMessage): string | null {
 function sendJson(res: ServerResponse, status: number, payload: unknown) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(payload));
+}
+
+/** 첨부 저장 (올리기·바깥 사진 옮기기 공용): 이름은 확장자만 남기고 무작위로 바꾼다 */
+async function saveAttachment(userId: string, name: string, type: string, bytes: Buffer) {
+  const ext = path
+    .extname(name)
+    .toLowerCase()
+    .replace(/[^a-z0-9.]/g, "")
+    .slice(0, 12);
+  const fileName = `${randomUUID()}${ext}`;
+  const uploadsDir = await getEffectiveUploadsDir();
+  await mkdir(uploadsDir, { recursive: true });
+  await writeFile(path.join(uploadsDir, fileName), bytes);
+  // 첨부파일 기록 → 인덱서가 텍스트를 추출해 검색/AI 참고에 쓴다.
+  await registerAttachment({
+    id: fileName,
+    userId,
+    originalName: name,
+    mimeType: type,
+    sizeBytes: bytes.length,
+  }).catch((error) => console.error("[attachments] 기록 실패:", error));
+  return { name, type, size: bytes.length, url: `/uploads/${fileName}` };
 }
 
 /** 템플릿 요청 본문 검사 (requireBlocks: 새로 만들 때는 본문이 꼭 있어야 한다) */
@@ -635,31 +657,20 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      const bytes = Buffer.from(body.base64, "base64");
-      const ext = path
-        .extname(body.name)
-        .toLowerCase()
-        .replace(/[^a-z0-9.]/g, "")
-        .slice(0, 12);
-      const fileName = `${randomUUID()}${ext}`;
-      const uploadsDir = await getEffectiveUploadsDir();
-      await mkdir(uploadsDir, { recursive: true });
-      await writeFile(path.join(uploadsDir, fileName), bytes);
-      // 첨부파일 기록 → 인덱서가 텍스트를 추출해 검색/AI 참고에 쓴다.
-      await registerAttachment({
-        id: fileName,
-        userId: authUser.id,
-        originalName: body.name,
-        mimeType: body.type || "",
-        sizeBytes: bytes.length,
-      }).catch((error) => console.error("[attachments] 기록 실패:", error));
+      sendJson(res, 201, await saveAttachment(authUser.id, body.name, body.type || "", Buffer.from(body.base64, "base64")));
+      return;
+    }
 
-      sendJson(res, 201, {
-        name: body.name,
-        type: body.type || "",
-        size: bytes.length,
-        url: `/uploads/${fileName}`,
-      });
+    // 5.1. 붙여 넣은 바깥 사진을 첨부로 옮기기: POST /api/attachments/from-url { url }
+    if (req.method === "POST" && pathname === "/api/attachments/from-url") {
+      const body = await readJsonBody<{ url?: string }>(req);
+      try {
+        const image = await fetchRemoteImage(body.url ?? "");
+        const ext = path.extname(image.name) ? "" : `.${image.contentType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "img"}`;
+        sendJson(res, 201, await saveAttachment(authUser.id, image.name + ext, image.contentType, image.bytes));
+      } catch (error) {
+        sendJson(res, 422, { error: error instanceof LinkPreviewError ? error.message : "사진을 가져오지 못했습니다." });
+      }
       return;
     }
 

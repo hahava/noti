@@ -544,6 +544,15 @@ export const workspaceApi = {
     );
   },
 
+  /** 바깥 사진 주소를 서버가 받아 첨부로 저장 (노션 등에서 붙여 넣은 사진이 나중에 깨지지 않게) */
+  importImageFromUrl: async (url: string): Promise<SavedAttachment> => {
+    const result = await requestJson<SavedAttachment>("/api/attachments/from-url", { method: "POST", body: JSON.stringify({ url }) });
+    return { ...result, url: result.url.startsWith("http") ? result.url : `${getStoredServerHost()}${result.url}` };
+  },
+
+  /** 붙여 넣은 사진 주소가 이 서버의 첨부인지 (바깥 사진만 옮긴다) */
+  isOwnUpload: (url: string) => getUploadPath(url) !== null,
+
   saveAttachment: async ({
     name,
     type,
