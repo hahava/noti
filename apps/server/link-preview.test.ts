@@ -3,7 +3,7 @@ import test from "node:test";
 import { fetchLinkPreview, fetchRemoteImage, isBlockedAddress, parseLinkPreview } from "./link-preview.js";
 
 test("isBlockedAddress: internal ranges are blocked, public ones are not", () => {
-  for (const ip of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1", "::"]) {
+  for (const ip of ["::ffff:7f00:1", "::ffff:a9fe:a9fe", "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1", "::"]) {
     assert.equal(isBlockedAddress(ip), true, ip);
   }
   for (const ip of ["8.8.8.8", "1.1.1.1", "172.32.0.1", "2606:4700:4700::1111"]) {
@@ -18,7 +18,7 @@ test("fetchLinkPreview refuses internal and odd addresses without connecting", a
 });
 
 test("fetchRemoteImage refuses internal addresses, also when wrapped in a notion.so/image link", async () => {
-  for (const url of ["http://127.0.0.1/a.png", "http://localhost/a.png", "file:///etc/passwd", "http://example.com:8080/a.png"]) {
+  for (const url of ["http://127.0.0.1/a.png", "http://localhost/a.png", "file:///etc/passwd", "http://example.com:8080/a.png", "http://[::ffff:127.0.0.1]/a.png", "http://[::ffff:a9fe:a9fe]/", "http://[64:ff9b::7f00:1]/", "http://[2002:7f00:1::]/"]) {
     await assert.rejects(fetchRemoteImage(url), url);
   }
   // 노션 감싼 주소 안의 원본도 같은 검사를 거친다 (밖이 막혀도 안쪽으로 내부망을 찌르지 못하게)

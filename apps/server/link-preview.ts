@@ -28,36 +28,42 @@ const MAX_BYTES = 512 * 1024;
 const TIMEOUT_MS = 5000;
 const MAX_REDIRECTS = 3;
 
+/**
+ * 막는 대역. IPv6 안에 IPv4 를 담는 형식(::ffff:7f00:1 등)도 IPv4 규칙으로 걸리도록 BlockList 로 검사한다.
+ * IPv6 목록은 IPv4 검사와 섞이면 ::/96 이 모든 IPv4 를 막아 버려서 따로 둔다.
+ */
+const IPV4_RANGES = [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["127.0.0.0", 8],
+  ["100.64.0.0", 10], // CGNAT
+  ["169.254.0.0", 16], // 링크 로컬 (클라우드 메타데이터 포함)
+  ["172.16.0.0", 12],
+  ["192.168.0.0", 16],
+  ["192.0.0.0", 16],
+  ["198.18.0.0", 15],
+  ["224.0.0.0", 3], // 멀티캐스트·예약
+] as const;
+const BLOCKED_V4 = new net.BlockList();
+const BLOCKED_V6 = new net.BlockList();
+for (const [range, bits] of IPV4_RANGES) {
+  BLOCKED_V4.addSubnet(range, bits, "ipv4");
+  BLOCKED_V6.addSubnet(range, bits, "ipv4");
+}
+for (const [range, bits] of [
+  ["::", 96], // ::, ::1, IPv4 호환 주소
+  ["::ffff:0:0", 96], // IPv4 매핑 (아래에서 IPv4 로 한 번 더 본다)
+  ["64:ff9b::", 96], // NAT64
+  ["2002::", 16], // 6to4
+  ["fc00::", 7], // 고유 로컬
+  ["fe80::", 10], // 링크 로컬
+  ["ff00::", 8], // 멀티캐스트
+] as const) BLOCKED_V6.addSubnet(range, bits, "ipv6");
+
 /** 내부망·특수 용도 주소인지 */
 export function isBlockedAddress(address: string): boolean {
-  if (net.isIPv4(address)) {
-    const [a, b] = address.split(".").map(Number);
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) || // CGNAT
-      (a === 169 && b === 254) || // 링크 로컬 (클라우드 메타데이터 포함)
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 192 && b === 0) ||
-      (a === 198 && (b === 18 || b === 19)) ||
-      a >= 224 // 멀티캐스트·예약
-    );
-  }
-  if (net.isIPv6(address)) {
-    const lower = address.toLowerCase();
-    const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (mapped) return isBlockedAddress(mapped[1]);
-    return (
-      lower === "::" ||
-      lower === "::1" ||
-      lower.startsWith("fc") ||
-      lower.startsWith("fd") || // 고유 로컬
-      /^fe[89ab]/.test(lower) || // 링크 로컬
-      lower.startsWith("ff") // 멀티캐스트
-    );
-  }
+  if (net.isIPv4(address)) return BLOCKED_V4.check(address, "ipv4");
+  if (net.isIPv6(address)) return BLOCKED_V6.check(address, "ipv6");
   return true;
 }
 
@@ -97,8 +103,10 @@ interface FetchKind {
   maxBytes: number;
   /** 넘치면 앞부분만 쓸지(HTML), 거절할지(파일) */
   truncate: boolean;
+  /** 본문까지 다 받는 데 쓸 수 있는 전체 시간 */
+  deadlineMs: number;
 }
-const HTML_KIND: FetchKind = { accept: "text/html,application/xhtml+xml", type: /text\/html|application\/xhtml/i, maxBytes: MAX_BYTES, truncate: true };
+const HTML_KIND: FetchKind = { accept: "text/html,application/xhtml+xml", type: /text\/html|application\/xhtml/i, maxBytes: MAX_BYTES, truncate: true, deadlineMs: 10_000 };
 
 function fetchOnce(url: URL, kind: FetchKind = HTML_KIND): Promise<{ status: number; location?: string; contentType: string; body: Buffer }> {
   return new Promise((resolve, reject) => {
@@ -114,12 +122,16 @@ function fetchOnce(url: URL, kind: FetchKind = HTML_KIND): Promise<{ status: num
         const status = res.statusCode ?? 0;
         const contentType = String(res.headers["content-type"] ?? "");
         if (status >= 300 && status < 400 && res.headers.location) {
-          res.resume();
+          res.destroy();
           return resolve({ status, location: res.headers.location, contentType, body: Buffer.alloc(0) });
         }
         if (!kind.type.test(contentType)) {
-          res.resume();
+          res.destroy();
           return resolve({ status, contentType, body: Buffer.alloc(0) });
+        }
+        if (!kind.truncate && Number(res.headers["content-length"]) > kind.maxBytes) {
+          res.destroy();
+          return reject(new LinkPreviewError("파일이 너무 큽니다."));
         }
         const chunks: Buffer[] = [];
         let total = 0;
@@ -142,6 +154,9 @@ function fetchOnce(url: URL, kind: FetchKind = HTML_KIND): Promise<{ status: num
       },
     );
     req.on("timeout", () => req.destroy(new LinkPreviewError("사이트가 시간 안에 응답하지 않았습니다.")));
+    // timeout 은 '멈춰 있는 시간'만 재므로, 조금씩 흘려 보내는 응답도 끊기게 전체 시간도 잰다
+    const deadline = setTimeout(() => req.destroy(new LinkPreviewError("사이트가 시간 안에 응답하지 않았습니다.")), kind.deadlineMs);
+    req.on("close", () => clearTimeout(deadline));
     req.on("error", reject);
   });
 }
@@ -232,7 +247,7 @@ export async function fetchLinkPreview(raw: string): Promise<LinkPreview> {
   throw new LinkPreviewError("리디렉션이 너무 많습니다.");
 }
 
-const IMAGE_KIND: FetchKind = { accept: "image/*", type: /^image\//i, maxBytes: 20 * 1024 * 1024, truncate: false };
+const IMAGE_KIND: FetchKind = { accept: "image/*", type: /^image\//i, maxBytes: 20 * 1024 * 1024, truncate: false, deadlineMs: 30_000 };
 
 function safeDecode(text: string): string {
   try {
