@@ -245,14 +245,16 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
 const signedUploadCache = new Map<string, { promise: Promise<string>; expiresAt: number }>();
 const SIGNED_URL_REFRESH_MARGIN_MS = 10 * 60 * 1000;
 
+// 서버가 붙이는 첨부 이름: /uploads/<uuid>.<확장자>
+const UPLOAD_PATH_PATTERN = /^\/uploads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9.]*)?$/i;
+
 function getUploadPath(url: string): string | null {
   if (!url) return null;
   try {
-    const parsed = new URL(url, getStoredServerHost());
-    const host = new URL(getStoredServerHost());
-    const sameServer = url.startsWith("/") || parsed.host === host.host || parsed.host === window.location.host;
-    if (!sameServer || !parsed.pathname.startsWith("/uploads/")) return null;
-    return parsed.pathname;
+    // 앞의 서버 주소는 보지 않는다: 같은 서버라도 사람마다 접속 주소(127.0.0.1, IP, 도메인)가 달라 올린 사람 주소가 박혀 있다
+    const { pathname } = new URL(url, getStoredServerHost());
+    if (!UPLOAD_PATH_PATTERN.test(pathname)) return null;
+    return pathname;
   } catch {
     return null;
   }
