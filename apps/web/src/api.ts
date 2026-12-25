@@ -548,8 +548,8 @@ export const workspaceApi = {
 
   /** 바깥 사진 주소를 서버가 받아 첨부로 저장 (노션 등에서 붙여 넣은 사진이 나중에 깨지지 않게) */
   importImageFromUrl: async (url: string): Promise<SavedAttachment> => {
-    const result = await requestJson<SavedAttachment>("/api/attachments/from-url", { method: "POST", body: JSON.stringify({ url }) });
-    return { ...result, url: result.url.startsWith("http") ? result.url : `${getStoredServerHost()}${result.url}` };
+    // 서버가 주는 /uploads/… 그대로 저장한다 (접속 주소를 붙이면 다른 주소로 접속한 사람에게 깨진다; 보여 줄 때 resolveUploadUrl 이 붙인다)
+    return requestJson<SavedAttachment>("/api/attachments/from-url", { method: "POST", body: JSON.stringify({ url }) });
   },
 
   /** 붙여 넣은 사진 주소가 이 서버의 첨부인지 (바깥 사진만 옮긴다) */
@@ -564,8 +564,7 @@ export const workspaceApi = {
     type: string;
     bytes: Uint8Array;
   }): Promise<SavedAttachment> => {
-    const baseHost = getStoredServerHost();
-    const result = await requestJson<SavedAttachment>("/api/attachments", {
+    return requestJson<SavedAttachment>("/api/attachments", {
       method: "POST",
       body: JSON.stringify({
         name,
@@ -573,10 +572,6 @@ export const workspaceApi = {
         base64: uint8ArrayToBase64(bytes),
       }),
     });
-    return {
-      ...result,
-      url: result.url.startsWith("http") ? result.url : `${baseHost}${result.url}`,
-    };
   },
 
   getAIStatus: () => requestJson<AIStatus>("/api/ai/status"),
